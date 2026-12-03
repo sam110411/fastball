@@ -3,15 +3,6 @@
     "format": 1,
     "name": "MLB The Show 26",
     "repo": "sam110411/fastball",
-    "min": "0.90.0-beta.27",
-    "requires": [
-        "start",
-        "exit_codes",
-        "settings.ini",
-        "settings.choices",
-        "settings.slider",
-        "settings.groups"
-    ],
     "inputs": [
         {
             "id": "base",
@@ -24,7 +15,8 @@
                         "nsp"
                     ],
                     "requires": [
-                        "keys"
+                        "keys",
+                        "title-keys"
                     ]
                 }
             ]
@@ -40,7 +32,8 @@
                         "nsp"
                     ],
                     "requires": [
-                        "keys"
+                        "keys",
+                        "title-keys"
                     ]
                 }
             ]
@@ -49,7 +42,29 @@
             "id": "keys",
             "label": "Nintendo Switch prod.keys",
             "role": "key",
-            "shared": "switch.prod-keys"
+            "formats": [
+                {
+                    "type": "file",
+                    "extensions": [
+                        "keys"
+                    ]
+                }
+            ]
+        },
+        {
+            "id": "title-keys",
+            "label": "Nintendo Switch title.keys",
+            "help": "Only needed if your NSPs lack their tickets.",
+            "role": "key",
+            "optional": true,
+            "formats": [
+                {
+                    "type": "file",
+                    "extensions": [
+                        "keys"
+                    ]
+                }
+            ]
         }
     ],
     "prepare": {
@@ -65,12 +80,12 @@
             "{input:update}",
             "--keys",
             "{input:keys}",
+            "--titlekeys={input:title-keys}",
             "--dest",
             "{install}/MLBTS",
             "--launcher"
         ],
         "label": "Building the game from your files",
-        "timeout": 10800,
         "options": [
             {
                 "id": "dlss",
@@ -126,8 +141,7 @@
     "start": {
         "program": [
             "MLBTS/mlb.exe",
-            "Fastball.exe",
-            "MLBTS-Setup.exe"
+            "Fastball.exe"
         ]
     },
     "exit_codes": {
