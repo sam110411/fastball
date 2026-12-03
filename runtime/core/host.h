@@ -100,6 +100,8 @@ typedef struct { const char *name; GuestFn fn; } RtHostEntry;
 // __stop_totk_ovr.
 #ifdef _WIN32
 #define RT_HOST_SECTION(kind) section("." #kind "$m")
+#elif defined(__APPLE__)
+#define RT_HOST_SECTION(kind) section("__DATA,totk_" #kind)
 #else
 #define RT_HOST_SECTION(kind) section("totk_" #kind)
 #endif

@@ -20,6 +20,16 @@ __attribute__((section(".ovr$a"), used)) static const RtHostEntry ovr_start[1];
 __attribute__((section(".ovr$z"), used)) static const RtHostEntry ovr_stop[1];
 __attribute__((section(".obs$a"), used)) static const RtHostEntry obs_start[1];
 __attribute__((section(".obs$z"), used)) static const RtHostEntry obs_stop[1];
+#elif defined(__APPLE__)
+__attribute__((section("__DATA,totk_obs"), used)) static const RtHostEntry obs_empty_sentinel = {NULL, NULL};
+extern const RtHostEntry __start_totk_ovr[] __asm("section$start$__DATA$totk_ovr");
+extern const RtHostEntry __stop_totk_ovr[]  __asm("section$end$__DATA$totk_ovr");
+extern const RtHostEntry __start_totk_obs[] __asm("section$start$__DATA$totk_obs");
+extern const RtHostEntry __stop_totk_obs[]  __asm("section$end$__DATA$totk_obs");
+#define ovr_start __start_totk_ovr
+#define ovr_stop __stop_totk_ovr
+#define obs_start __start_totk_obs
+#define obs_stop __stop_totk_obs
 #else
 // ELF: the linker defines __start_<section> and __stop_<section> around a section named like a C identifier. Weak: a
 // build without observers has no such section, and both bounds are then NULL.

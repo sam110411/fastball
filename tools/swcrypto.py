@@ -4,53 +4,89 @@ No third-party dependencies. Provides AES-128-ECB, AES-128-CTR and the Nintendo
 variant of AES-128-XTS (big-endian sector tweak) used for NCA headers.
 """
 import ctypes
-import ctypes.wintypes as wt
+import sys
 import numpy as np
 
-_bcrypt = ctypes.WinDLL("bcrypt.dll")
-_BCRYPT_ALG = ctypes.c_void_p
+if sys.platform == "win32":
+    import ctypes.wintypes as wt
 
+    _bcrypt = ctypes.WinDLL("bcrypt.dll")
+    _BCRYPT_ALG = ctypes.c_void_p
 
-def _check(status, what):
-    if status != 0:
-        raise OSError(f"{what} failed: NTSTATUS 0x{status & 0xFFFFFFFF:08X}")
+    def _check(status, what):
+        if status != 0:
+            raise OSError(f"{what} failed: NTSTATUS 0x{status & 0xFFFFFFFF:08X}")
 
+    _alg = _BCRYPT_ALG()
+    _check(_bcrypt.BCryptOpenAlgorithmProvider(ctypes.byref(_alg), ctypes.c_wchar_p("AES"), None, 0), "OpenAlg")
+    _mode = ctypes.create_unicode_buffer("ChainingModeECB")
+    _check(_bcrypt.BCryptSetProperty(_alg, ctypes.c_wchar_p("ChainingMode"), _mode,
+                                     ctypes.sizeof(_mode), 0), "SetProperty")
 
-_alg = _BCRYPT_ALG()
-_check(_bcrypt.BCryptOpenAlgorithmProvider(ctypes.byref(_alg), ctypes.c_wchar_p("AES"), None, 0), "OpenAlg")
-_mode = ctypes.create_unicode_buffer("ChainingModeECB")
-_check(_bcrypt.BCryptSetProperty(_alg, ctypes.c_wchar_p("ChainingMode"), _mode,
-                                 ctypes.sizeof(_mode), 0), "SetProperty")
+    class AesEcb:
+        def __init__(self, key: bytes):
+            assert len(key) in (16, 32)
+            self._h = ctypes.c_void_p()
+            kb = ctypes.create_string_buffer(key, len(key))
+            _check(_bcrypt.BCryptGenerateSymmetricKey(_alg, ctypes.byref(self._h), None, 0, kb, len(key), 0),
+                   "GenerateKey")
 
+        def _run(self, fn, data: bytes) -> bytes:
+            assert len(data) % 16 == 0
+            n = len(data)
+            inp = ctypes.create_string_buffer(bytes(data), n)
+            out = ctypes.create_string_buffer(n)
+            res = wt.ULONG()
+            _check(fn(self._h, inp, n, None, None, 0, out, n, ctypes.byref(res), 0), "Crypt")
+            return out.raw[:n]
 
-class AesEcb:
-    def __init__(self, key: bytes):
-        assert len(key) in (16, 32)
-        self._h = ctypes.c_void_p()
-        kb = ctypes.create_string_buffer(key, len(key))
-        _check(_bcrypt.BCryptGenerateSymmetricKey(_alg, ctypes.byref(self._h), None, 0, kb, len(key), 0),
-               "GenerateKey")
+        def encrypt(self, data: bytes) -> bytes:
+            return self._run(_bcrypt.BCryptEncrypt, data)
 
-    def _run(self, fn, data: bytes) -> bytes:
-        assert len(data) % 16 == 0
-        n = len(data)
-        inp = ctypes.create_string_buffer(bytes(data), n)
-        out = ctypes.create_string_buffer(n)
-        res = wt.ULONG()
-        _check(fn(self._h, inp, n, None, None, 0, out, n, ctypes.byref(res), 0), "Crypt")
-        return out.raw[:n]
+        def decrypt(self, data: bytes) -> bytes:
+            return self._run(_bcrypt.BCryptDecrypt, data)
 
-    def encrypt(self, data: bytes) -> bytes:
-        return self._run(_bcrypt.BCryptEncrypt, data)
+        def __del__(self):
+            try:
+                _bcrypt.BCryptDestroyKey(self._h)
+            except Exception:
+                pass
 
-    def decrypt(self, data: bytes) -> bytes:
-        return self._run(_bcrypt.BCryptDecrypt, data)
+elif sys.platform == "darwin":
+    _cc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+    _cc.CCCrypt.argtypes = [
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p,
+        ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p,
+        ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t),
+    ]
+    _cc.CCCrypt.restype = ctypes.c_int32
 
-    def __del__(self):
-        try:
-            _bcrypt.BCryptDestroyKey(self._h)
-        except Exception:
-            pass
+    class AesEcb:
+        def __init__(self, key: bytes):
+            assert len(key) in (16, 32)
+            self._key = bytes(key)
+
+        def _run(self, op: int, data: bytes) -> bytes:
+            assert len(data) % 16 == 0
+            n = len(data)
+            if n == 0:
+                return b""
+            out = ctypes.create_string_buffer(n)
+            moved = ctypes.c_size_t(0)
+            st = _cc.CCCrypt(op, 0, 0x0002, self._key, len(self._key), None, data, n, out, n, ctypes.byref(moved))
+            if st != 0:
+                raise OSError(f"CCCrypt failed: {st}")
+            return out.raw[:moved.value]
+
+        def encrypt(self, data: bytes) -> bytes:
+            return self._run(0, data)
+
+        def decrypt(self, data: bytes) -> bytes:
+            return self._run(1, data)
+
+else:
+    raise ImportError(f"Unsupported platform for swcrypto: {sys.platform}")
 
 
 def aes_ctr(key: bytes, iv_high8: bytes, offset: int, data: bytes) -> bytes:

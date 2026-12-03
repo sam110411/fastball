@@ -7,13 +7,20 @@
 #include <stdlib.h>
 #include <string.h>
 #ifdef _WIN32
-#include <windows.h>   // GetModuleHandleA (vk_debug_names_on)
 #define strncasecmp _strnicmp   // fastball: the MSVC C library names it so
+#else
+#include <strings.h>
 #endif
 
+#ifdef __APPLE__
+#define VK_ENABLE_BETA_EXTENSIONS
+#endif
 #include "cfg.h"
 #include "host.h"
 #include "vk.h"
+#ifdef __APPLE__
+#include <vulkan/vulkan_beta.h>
+#endif
 #include "platform/platform.h"
 #include "vk_dlaa.h"
 #include "vk_ffx.h"
@@ -231,8 +238,28 @@ static void mesa_cache_beside_exe(void) {
 
 static int create_instance(void) {
     mesa_cache_beside_exe();
-    const char *ext[12];
+#ifdef __APPLE__
+    if (!getenv("VK_DRIVER_FILES") && !getenv("VK_ICD_FILENAMES") &&
+        plat_file_exists("/opt/homebrew/etc/vulkan/icd.d/MoltenVK_icd.json"))
+        plat_setenv("VK_DRIVER_FILES", "/opt/homebrew/etc/vulkan/icd.d/MoltenVK_icd.json");
+    if (!getenv("MVK_CONFIG_FAST_MATH_ENABLED"))
+        plat_setenv("MVK_CONFIG_FAST_MATH_ENABLED", "0");
+    if (!getenv("MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION"))
+        plat_setenv("MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION", "1");
+    if (!getenv("MVK_CONFIG_RESUME_LOST_DEVICE"))
+        plat_setenv("MVK_CONFIG_RESUME_LOST_DEVICE", "1");
+    if (!getenv("MVK_CONFIG_LOG_LEVEL"))
+        plat_setenv("MVK_CONFIG_LOG_LEVEL", "2");
+#endif
+    const char *ext[16];
     uint32_t n_ext = (uint32_t)gfx_window_vk_extensions(ext, 7);
+    uint32_t ci_flags = 0;
+#ifdef VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME
+    if (instance_ext_present(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME)) {
+        ext[n_ext++] = VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME;
+        ci_flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+    }
+#endif
     const char *layers[] = {"VK_LAYER_KHRONOS_validation"};
     int validate = cfg_bool("TOTK_VK_VALIDATION");
     if (validate && !layer_present(layers[0])) {
@@ -240,15 +267,23 @@ static int create_instance(void) {
         validate = 0;
     }
     const char *ar = cfg_get("TOTK_ADDR_REPORT");
+#ifdef __APPLE__
+    // MoltenVK lacks VK_EXT_device_address_binding_report, and registering a VkDebugUtilsMessengerEXT triggers
+    // a MoltenVK 1.4.2 bug where MVKDispatchableVulkanAPIObject::getVkHandle() overwrites live dispatchable
+    // handles (VkQueue) with ICD_LOADER_MAGIC (0x01CDC0DE) during reportMessage, crashing vkQueueSubmit.
+    ab_want = (ar && !strcmp(ar, "1")) && instance_ext_present(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+#else
     ab_want = !(ar && !strcmp(ar, "0")) && instance_ext_present(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+#endif
     if (ab_want && !ab_ring && !(ab_ring = calloc(AB_N, sizeof *ab_ring))) ab_want = 0;
     if (validate || ab_want) ext[n_ext++] = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
     if (vk_hdr_wanted() && instance_ext_present(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME))   // HDR10 surface formats
         ext[n_ext++] = VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME;
-    vk_dlaa_instance_exts(ext, &n_ext, 12);
+    vk_dlaa_instance_exts(ext, &n_ext, 16);
     VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .pApplicationName = "TotK Recomp",
                              .pEngineName = "TotK Recomp", .apiVersion = VK_API_VERSION_1_3};
     VkInstanceCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app,
+                               .flags = ci_flags,
                                .enabledExtensionCount = n_ext, .ppEnabledExtensionNames = ext,
                                .enabledLayerCount = validate ? 1 : 0, .ppEnabledLayerNames = layers};
     rdoc_init();
@@ -399,6 +434,9 @@ typedef struct {
     VkPhysicalDeviceCooperativeMatrixFeaturesKHR coop;              // fastball: FSR 4 (vk_ffx.c)
     VkPhysicalDeviceShaderFloat8FeaturesEXT f8;
     VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR csd;
+#ifdef __APPLE__
+    VkPhysicalDevicePortabilitySubsetFeaturesKHR portability;
+#endif
 } FeatureChain;
 
 static int create_device(void) {
@@ -486,6 +524,12 @@ static int create_device(void) {
         g_vk.has_nv_checkpoints = 1;
         ext[n_ext++] = VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME;
     }
+#ifdef __APPLE__
+    if (has_ext(ep, ne, VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME)) {
+        ext[n_ext++] = VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME;
+        CHAIN(portability, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PORTABILITY_SUBSET_FEATURES_KHR);
+    }
+#endif
     // Graphics pipeline library: chained last so it can be dropped again when vk_caps_gpl declines it.
     void **gpl_link = NULL;
     if (has_ext(ep, ne, VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME) && has_ext(ep, ne, VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME)) {
@@ -518,7 +562,9 @@ static int create_device(void) {
     else if (!h->shaderInt64) miss = "shaderInt64";
     else if (!h->samplerAnisotropy) miss = "samplerAnisotropy";
     else if (!h->independentBlend) miss = "independentBlend";
+#ifndef __APPLE__
     else if (!h->geometryShader) miss = "geometryShader";
+#endif
     else if (!h->textureCompressionBC) miss = "textureCompressionBC";
     if (miss) { rt_log("vk: required feature missing on %s: %s", g_vk.props.deviceName, miss); free(c); return 0; }
     if (!c->fault.deviceFault) g_vk.has_device_fault = 0;   // vkGetDeviceFaultInfoEXT needs the feature, not just the extension
@@ -633,11 +679,7 @@ static PFN_vkSetDebugUtilsObjectNameEXT p_set_name;
 int vk_debug_names_on(void) {
     static int on = -1;
     if (on < 0) {
-#ifdef _WIN32
-        on = GetModuleHandleA("renderdoc.dll") != NULL && g_ready;
-#else
-        on = 0;
-#endif
+        on = plat_renderdoc_loaded() && g_ready;
         if (on) p_set_name = (PFN_vkSetDebugUtilsObjectNameEXT)vkGetDeviceProcAddr(g_vk.device, "vkSetDebugUtilsObjectNameEXT");
         if (on && !p_set_name) on = 0;
         if (on) rt_log("vk: RenderDoc: images and pools are named with their guest address");

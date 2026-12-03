@@ -26,7 +26,8 @@ VENDOR = ROOT / "tools" / "vendor" / "ryujinx"
 TOTK_VENDOR = ROOT / "refs" / "totk" / "tools" / "vendor" / "ryujinx"
 XLATE = ROOT / "tools" / "xlate"
 BUILD = ROOT / "work" / "xlate"
-EXE = "totk_xlate.exe"
+EXE = "totk_xlate" if sys.platform != "win32" else "totk_xlate.exe"
+RID = "osx-arm64" if sys.platform == "darwin" else ("linux-x64" if sys.platform.startswith("linux") else "win-x64")
 VSWHERE_DIR = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft Visual Studio" / "Installer"
 PATCHES = 14   # TotK's 15 less 0010 (PCSS sun shadows) and 0011 (shadow filter spread): TotK's look, not Maxwell's;
                # plus mlbts-native 0017 (memory loads stay in place)
@@ -99,10 +100,11 @@ def main() -> None:
     dotnet = shutil.which("dotnet")
     if not dotnet:
         sys.exit("missing: dotnet (.NET 10 SDK)")
-    if not (VSWHERE_DIR / "vswhere.exe").is_file():
+    if sys.platform == "win32" and not (VSWHERE_DIR / "vswhere.exe").is_file():
         sys.exit(f"missing: vswhere.exe in {VSWHERE_DIR}; NativeAOT cannot link without it")
     env = dict(os.environ)
-    env["PATH"] = str(VSWHERE_DIR) + os.pathsep + env["PATH"]
+    if sys.platform == "win32":
+        env["PATH"] = str(VSWHERE_DIR) + os.pathsep + env["PATH"]
     env["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1"
     BUILD.mkdir(parents=True, exist_ok=True)
     verify_vendor()
@@ -114,10 +116,18 @@ def main() -> None:
         shutil.copy2(XLATE / name, work / name)
     out = BUILD / "publish"
     shutil.rmtree(out, ignore_errors=True)
-    cmd = [dotnet, "publish", str(work / "totk_xlate.csproj"), "-c", "Release", "-r", "win-x64", "-p:PublishAot=true",
+    cmd = [dotnet, "publish", str(work / "totk_xlate.csproj"), "-c", "Release", "-r", RID, "-p:PublishAot=true",
            "-p:InvariantGlobalization=true", f"-p:RyuSrc={src}", "-o", str(out)]
     if subprocess.run(cmd, env=env).returncode != 0:
-        sys.exit("dotnet publish failed")
+        if sys.platform == "darwin":
+            shutil.rmtree(out, ignore_errors=True)
+            cmd = [dotnet, "publish", str(work / "totk_xlate.csproj"), "-c", "Release", "-r", RID,
+                   "--self-contained", "true", "-p:PublishSingleFile=true",
+                   "-p:InvariantGlobalization=true", f"-p:RyuSrc={src}", "-o", str(out)]
+            if subprocess.run(cmd, env=env).returncode != 0:
+                sys.exit("dotnet publish failed")
+        else:
+            sys.exit("dotnet publish failed")
     exe = BUILD / EXE
     shutil.copy2(out / EXE, exe)
     write_identity(exe)

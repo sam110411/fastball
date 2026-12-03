@@ -9,6 +9,10 @@
 // the repository's work/update/exefs, work/romfs/romfs and work/profile for a dev build, game/exefs, game/romfs and
 // profile beside mlb.exe for an installed one (--portable, docs/release.md).
 #include <ctype.h>
+#ifdef __APPLE__
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -85,6 +89,14 @@ static void log_open(void) {
         plat_file_mkdir_p(dir);
         snprintf(g_log_path, sizeof g_log_path, "%s/mlb.log", dir);
         g_log_file = plat_append_open(g_log_path);
+#ifdef __APPLE__
+        if (!isatty(2)) {
+            char err_path[PLAT_PATH_MAX * 3];
+            snprintf(err_path, sizeof err_path, "%s/mvk-stderr.log", dir);
+            int efd = open(err_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+            if (efd >= 0) { dup2(efd, 2); close(efd); setvbuf(stderr, NULL, _IONBF, 0); }
+        }
+#endif
     }
     if (!g_log_file) {
         __atomic_store_n(&g_log_state, LOG_OFF, __ATOMIC_RELEASE);
@@ -437,7 +449,26 @@ static const char *beside_exe(const char *p) {
     return b;
 }
 
+#ifdef __APPLE__
+int gfx_window_darwin_run(int (*worker)(void *), void *arg);
+static int mlb_main_inner(int argc, char **argv);
+typedef struct { int argc; char **argv; } MlbArgs;
+static int mlb_worker(void *p) { MlbArgs *a = p; return mlb_main_inner(a->argc, a->argv); }
+
 int main(int argc, char **argv) {
+    plat_set_args(argc, argv);
+    mem_init();
+    for (int i = 1; i < argc; i++)
+        if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h"))
+            return mlb_main_inner(argc, argv);
+    MlbArgs a = {argc, argv};
+    return gfx_window_darwin_run(mlb_worker, &a);
+}
+
+static int mlb_main_inner(int argc, char **argv) {
+#else
+int main(int argc, char **argv) {
+#endif
     mem_init();   // first: claim the guest address space before anything else can land there
     rt_log("version: Fastball %s, game MLB The Show 26 %s", rt_port_version, rt_game_build);
     cpucheck_log();

@@ -25,7 +25,11 @@
 #define STACK_SIZE 0x10000000ull
 #define HEAP_OFF (STACK_OFF + STACK_SIZE + 0x10000000ull)
 #define HEAP_CAP (4 * GiB)    // without TOTK_TEX_HEAP_EXTRA_MB, which raises it by its own size (mem_init)
+#ifdef __APPLE__
+#define ALIAS_SIZE (16 * GiB)
+#else
 #define ALIAS_SIZE (64 * GiB)
+#endif
 #define ALIAS_ALIGN (4 * GiB)
 #define ALIAS_PAGES (ALIAS_SIZE / PAGE)
 #define DEFAULT_POOL 0xCD500000ull       // retail application pool
@@ -230,9 +234,22 @@ void mem_init(void) {
     if (!reserve_at(RT_KERNEL_BASE, RT_KERNEL_SIZE, 0)) reexec_or_fail("the kernel region");
     if (!reserve_at(RT_HOSTFN_BASE, RT_HOSTFN_SIZE, 0)) reexec_or_fail("the host-function window");
 
-    // Stack and heap block, then the alias region above it, both searched below the module window.
+    // Stack and heap block, then the alias region above it.
     uint64_t low = 0, alias = 0;
     low_size = LOW_BASE + align_up(res_tex_heap_extra_bytes(), GiB);
+#ifdef __APPLE__
+    // On macOS arm64, [0x180000000, 0x7000000000) is occupied by XNU/GPU carveouts; reserve low+alias contiguously above RT_HOSTFN_BASE below 2^39.
+    uint64_t search_from = align_up(RT_HOSTFN_BASE + RT_HOSTFN_SIZE, ALIAS_ALIGN);
+    for (uint64_t at = search_from; at + ALIAS_SIZE <= RT_ADDRESS_LIMIT && !alias; at += ALIAS_ALIGN) {
+        uint64_t cand_low = at - low_size;
+        if (cand_low < RT_HOSTFN_BASE + RT_HOSTFN_SIZE) continue;
+        if (reserve_at(cand_low, low_size + ALIAS_SIZE, 1)) {
+            low = cand_low;
+            alias = at;
+        }
+    }
+    if (!low || !alias) reexec_or_fail("contiguous stack/heap + alias region below 2^39");
+#else
     for (uint64_t at = LOW_SEARCH_FROM; at + low_size <= mods_lo && !low; at += GiB)
         if (reserve_at(at, low_size, 1)) low = at;
     if (!low) {
@@ -243,6 +260,7 @@ void mem_init(void) {
     for (uint64_t at = align_up(low + low_size, ALIAS_ALIGN); at + ALIAS_SIZE <= mods_lo && !alias; at += ALIAS_ALIGN)
         if (reserve_at(at, ALIAS_SIZE, 1)) alias = at;
     if (!alias) reexec_or_fail("a 64 GiB alias region below 2^39");
+#endif
 
     plat_mem_fault_hook(thaw_fault);   // before the crash handler
     alias_pages = calloc(ALIAS_PAGES, 1);

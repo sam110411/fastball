@@ -927,7 +927,11 @@ static void maybe_split(VkExec *ex) {
 static uint64_t opn[OP_COUNT_], opt[OP_COUNT_], op_t0;
 static int op_cur = -1, op_on = -1;
 static void op_mark(int op) {
+#if defined(__aarch64__)
+    uint64_t now = plat_counter();
+#else
     uint64_t now = __builtin_ia32_rdtsc();
+#endif
     if (op_cur >= 0) opt[op_cur] += now - op_t0;
     op_cur = op, op_t0 = now;
 }
@@ -937,7 +941,11 @@ static int op_cmp(const void *x, const void *y) {
 }
 static void op_report(void) {
     static uint64_t fr0, tsc0, ns0;
+#if defined(__aarch64__)
+    uint64_t fr = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), tsc = plat_counter(), ns = kern_now_ns();
+#else
     uint64_t fr = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), tsc = __builtin_ia32_rdtsc(), ns = kern_now_ns();
+#endif
     if (!ns0) {
         fr0 = fr, tsc0 = tsc, ns0 = ns;
         return;

@@ -10,7 +10,9 @@
 // correctly rounded: -march=x86-64-v3 has the FMA instruction, and the v2 build links runtime/fma.c for it.
 #pragma once
 #include <fenv.h>
+#if defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>
+#endif
 #include <math.h>
 
 #include "cpu.h"
@@ -227,6 +229,21 @@ SI int simd_fe_mode(uint64_t fpcr) {
     return m[(fpcr >> 22) & 3];
 }
 
+#if defined(__aarch64__)
+#define SIMD_RC_MASK (3u << 22)
+SI unsigned simd_rm_set_rc(unsigned cur, unsigned rc) {
+    if ((cur & SIMD_RC_MASK) != rc) rt_set_fpcr((cur & ~SIMD_RC_MASK) | rc);
+    return cur;
+}
+SI unsigned simd_rm_enter(uint64_t fpcr) {
+    return simd_rm_set_rc((unsigned)rt_get_fpcr(), (unsigned)(fpcr & SIMD_RC_MASK));
+}
+SI void simd_rm_rz(void) { simd_rm_set_rc((unsigned)rt_get_fpcr(), SIMD_RC_MASK); }
+SI void simd_rm_leave(unsigned old) {
+    unsigned cur = (unsigned)rt_get_fpcr();
+    if ((cur & SIMD_RC_MASK) != (old & SIMD_RC_MASK)) rt_set_fpcr((cur & ~SIMD_RC_MASK) | (old & SIMD_RC_MASK));
+}
+#else
 // MXCSR rounding control (bits 13-14) without fesetround's x87 + SSE double write; ldmxcsr only on change.
 #define SIMD_RC_MASK 0x6000u
 SI unsigned simd_rm_set_rc(unsigned cur, unsigned rc) {
@@ -245,6 +262,7 @@ SI void simd_rm_leave(unsigned old) {
     unsigned cur = _mm_getcsr();
     if ((cur & SIMD_RC_MASK) != (old & SIMD_RC_MASK)) _mm_setcsr((cur & ~SIMD_RC_MASK) | (old & SIMD_RC_MASK));
 }
+#endif
 
 // The thread's MXCSR mirrors the guest FPCR.FZ with RC = nearest whenever guest code runs (cpu.h rt_fpcr_sync), so
 // plain host FP gives the ARM result unless FPCR.RMode asks for directed rounding, which the slow paths handle.

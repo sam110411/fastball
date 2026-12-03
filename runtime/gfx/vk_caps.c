@@ -143,7 +143,11 @@ void vk_caps_init(VkCtx *c) {
     uint32_t gather = env_u32("TOTK_GATHER_BIAS", c->props.vendorID == 0x10de ? 0 : l->subTexelPrecisionBits);
     // A register read before any write is an undefined load in SPIR-V, and Mesa folds undefined values freely, so on
     // Mesa function-local variables start at 0 (docs/maxwell.md 3.12). TOTK_ZERO_LOCALS=1 forces it, 0 turns it off.
+#ifdef __APPLE__
+    uint32_t zero_locals = env_u32("TOTK_ZERO_LOCALS", 1);
+#else
     uint32_t zero_locals = env_u32("TOTK_ZERO_LOCALS", (uint32_t)vk_caps.mesa);
+#endif
     gfx_shader_set_host(vk_caps.float64, vk_caps.sbuf_align, told, gather, zero_locals != 0);
     if (gather) rt_log("vk caps: gather coordinates biased for %u sub-texel bits (TOTK_GATHER_BIAS)", gather);
 

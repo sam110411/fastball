@@ -58,8 +58,11 @@
 enum { SPV_OP_ENTRY_POINT = 15, SPV_OP_TYPE_INT = 21, SPV_OP_TYPE_FLOAT = 22, SPV_OP_TYPE_VECTOR = 23,
        SPV_OP_TYPE_POINTER = 32, SPV_OP_CONSTANT = 43, SPV_OP_CONSTANT_COMPOSITE = 44,
        SPV_OP_CONSTANT_NULL = 46, SPV_OP_FUNCTION = 54, SPV_OP_VARIABLE = 59,
-       SPV_OP_DECORATE = 71, SPV_DEC_BUILTIN = 11, SPV_DEC_LOCATION = 30, SPV_DEC_INDEX = 32, SPV_DEC_BINDING = 33, SPV_DEC_DESCRIPTOR_SET = 34,
-       SPV_SC_OUTPUT = 3 };
+       SPV_OP_LOAD = 61, SPV_OP_ACCESS_CHAIN = 65, SPV_OP_IN_BOUNDS_ACCESS_CHAIN = 66,
+       SPV_OP_DECORATE = 71, SPV_OP_COMPOSITE_CONSTRUCT = 80, SPV_OP_COMPOSITE_EXTRACT = 81,
+       SPV_OP_SHR_LOGICAL = 194, SPV_OP_BITWISE_AND = 199,
+       SPV_DEC_BUILTIN = 11, SPV_DEC_LOCATION = 30, SPV_DEC_INDEX = 32, SPV_DEC_BINDING = 33, SPV_DEC_DESCRIPTOR_SET = 34,
+       SPV_SC_INPUT = 1, SPV_SC_OUTPUT = 3 };
 
 #define MAX_BINDINGS 128
 #define PIPE_BUCKETS 4096
@@ -502,6 +505,12 @@ static VkFormat widen(VkFormat f) {
     }
 }
 
+static int needs_1010102_uint_emul(void) {
+    return vk_ctx() &&
+           !(format_features(VK_FORMAT_A2B10G10R10_UINT_PACK32, 0) & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT) &&
+           (format_features(VK_FORMAT_R32_UINT, 0) & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT);
+}
+
 VkFormat vk_vertex_format(int nvn_format, int *type) {
     if (type) *type = GFX_TYPE_FLOAT;
     if (nvn_format <= 0 || nvn_format >= (int)(sizeof vtx_formats / sizeof *vtx_formats)) return VK_FORMAT_UNDEFINED;
@@ -512,6 +521,10 @@ VkFormat vk_vertex_format(int nvn_format, int *type) {
         LOG_ONCE("vk_pipeline: 32-bit *_UI2F/*_I2F vertex formats are read as integers (first: %#x)", nvn_format);
     VkFormat f = v->vk;
     if (vk_ctx() && !(format_features(f, 0) & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT)) {
+        if (f == VK_FORMAT_A2B10G10R10_UINT_PACK32 && needs_1010102_uint_emul()) {
+            LOG_ONCE("vk_pipeline: vertex format A2B10G10R10_UINT (NVN %#x) emulated via R32_UINT + shader unpack", nvn_format);
+            return VK_FORMAT_R32_UINT;
+        }
         VkFormat w = widen(f);
         if (w == VK_FORMAT_UNDEFINED || !(format_features(w, 0) & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT)) {
             LOG_ONCE("vk_pipeline: vertex format %d (NVN %#x) unsupported", (int)f, nvn_format);
@@ -785,6 +798,139 @@ static uint32_t *spirv_add_outputs(const uint32_t *w, uint64_t n, uint32_t missi
     return o;
 }
 
+// Emulates VK_FORMAT_A2B10G10R10_UINT_PACK32 vertex attributes (read as R32_UINT in lane 0) by unpacking the
+// 10-10-10-2 bitfields in the vertex shader for every Location bit set in `mask`.
+static uint32_t *spirv_unpack_1010102_u(const uint32_t *w, uint64_t n, uint32_t mask, uint64_t *out_n) {
+    if (n < 5 || !mask) return NULL;
+    uint32_t orig_bound = w[3], bound = orig_bound;
+    if (!orig_bound || orig_bound > (1u << 22)) return NULL;
+
+    int8_t *var_loc = malloc(orig_bound);
+    uint8_t *packed_var = calloc(orig_bound, 1);
+    uint8_t *c_has = calloc(orig_bound, 1);
+    uint32_t *c_val = calloc(orig_bound, sizeof(uint32_t));
+    uint8_t *ac_comp = calloc(orig_bound, 1);
+    if (!var_loc || !packed_var || !c_has || !c_val || !ac_comp) {
+        free(var_loc); free(packed_var); free(c_has); free(c_val); free(ac_comp);
+        return NULL;
+    }
+    memset(var_loc, -1, orig_bound);
+
+    uint64_t fn_at = 0;
+    uint32_t ty_uint = 0, ty_int = 0, ty_v4uint = 0, n_packed = 0;
+    for (uint64_t i = 5; i < n;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (!len || i + len > n) { fn_at = 0; break; }
+        if (op == SPV_OP_TYPE_INT && len >= 4 && w[i + 2] == 32) {
+            if (w[i + 3] == 0) ty_uint = w[i + 1];
+            else ty_int = w[i + 1];
+        } else if (op == SPV_OP_TYPE_VECTOR && len >= 4 && ty_uint && w[i + 2] == ty_uint && w[i + 3] == 4) {
+            ty_v4uint = w[i + 1];
+        } else if (op == SPV_OP_DECORATE && len >= 4 && w[i + 2] == SPV_DEC_LOCATION && w[i + 1] < orig_bound && w[i + 3] < 32) {
+            var_loc[w[i + 1]] = (int8_t)w[i + 3];
+        } else if (op == SPV_OP_VARIABLE && len >= 4 && w[i + 3] == SPV_SC_INPUT && w[i + 2] < orig_bound) {
+            int loc = var_loc[w[i + 2]];
+            if (loc >= 0 && (mask >> loc & 1)) {
+                packed_var[w[i + 2]] = 1;
+                n_packed++;
+            }
+        } else if (op == SPV_OP_CONSTANT && len == 4 && w[i + 2] < orig_bound &&
+                   (w[i + 1] == ty_int || w[i + 1] == ty_uint)) {
+            c_has[w[i + 2]] = 1;
+            c_val[w[i + 2]] = w[i + 3];
+        } else if (op == SPV_OP_FUNCTION) {
+            fn_at = i;
+            break;
+        }
+        i += len;
+    }
+    if (!fn_at || !n_packed || !ty_uint) {
+        free(var_loc); free(packed_var); free(c_has); free(c_val); free(ac_comp);
+        return NULL;
+    }
+
+    uint32_t c_0 = bound++, c_10 = bound++, c_20 = bound++, c_30 = bound++, c_3ff = bound++;
+    size_t cap_o = (size_t)n + 256, len_o = 0;
+    uint32_t *o = malloc(cap_o * sizeof(uint32_t));
+    if (!o) {
+        free(var_loc); free(packed_var); free(c_has); free(c_val); free(ac_comp);
+        return NULL;
+    }
+#define EMIT_W(word) do { \
+        if (len_o == cap_o) { \
+            cap_o *= 2; \
+            uint32_t *no_ = realloc(o, cap_o * sizeof(uint32_t)); \
+            if (!no_) { free(o); free(var_loc); free(packed_var); free(c_has); free(c_val); free(ac_comp); return NULL; } \
+            o = no_; \
+        } \
+        o[len_o++] = (word); \
+    } while (0)
+
+    for (uint64_t i = 0; i < fn_at; i++) EMIT_W(w[i]);
+    uint32_t c_defs[20] = {
+        4u << 16 | SPV_OP_CONSTANT, ty_uint, c_0, 0u,
+        4u << 16 | SPV_OP_CONSTANT, ty_uint, c_10, 10u,
+        4u << 16 | SPV_OP_CONSTANT, ty_uint, c_20, 20u,
+        4u << 16 | SPV_OP_CONSTANT, ty_uint, c_30, 30u,
+        4u << 16 | SPV_OP_CONSTANT, ty_uint, c_3ff, 0x3ffu,
+    };
+    for (int k = 0; k < 20; k++) EMIT_W(c_defs[k]);
+
+    for (uint64_t i = fn_at; i < n;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (!len || i + len > n) break;
+        if ((op == SPV_OP_ACCESS_CHAIN || op == SPV_OP_IN_BOUNDS_ACCESS_CHAIN) && len == 5) {
+            uint32_t res_id = w[i + 2], base = w[i + 3], idx = w[i + 4];
+            if (base < orig_bound && packed_var[base] && idx < orig_bound && c_has[idx] && c_val[idx] < 4 && res_id < orig_bound) {
+                ac_comp[res_id] = (uint8_t)(c_val[idx] + 1);
+                EMIT_W(w[i]); EMIT_W(w[i + 1]); EMIT_W(res_id); EMIT_W(base); EMIT_W(c_0);
+                i += len;
+                continue;
+            }
+        } else if (op == SPV_OP_LOAD && len >= 4) {
+            uint32_t rty = w[i + 1], rid = w[i + 2], ptr = w[i + 3];
+            if (ptr < orig_bound && ac_comp[ptr] && rty == ty_uint) {
+                int comp = ac_comp[ptr] - 1;
+                uint32_t raw = bound++;
+                EMIT_W(w[i]); EMIT_W(rty); EMIT_W(raw); EMIT_W(ptr);
+                for (uint32_t k = 4; k < len; k++) EMIT_W(w[i + k]);
+                if (comp == 0) {
+                    EMIT_W(5u << 16 | SPV_OP_BITWISE_AND); EMIT_W(ty_uint); EMIT_W(rid); EMIT_W(raw); EMIT_W(c_3ff);
+                } else if (comp == 1 || comp == 2) {
+                    uint32_t tmp = bound++;
+                    EMIT_W(5u << 16 | SPV_OP_SHR_LOGICAL); EMIT_W(ty_uint); EMIT_W(tmp); EMIT_W(raw); EMIT_W(comp == 1 ? c_10 : c_20);
+                    EMIT_W(5u << 16 | SPV_OP_BITWISE_AND); EMIT_W(ty_uint); EMIT_W(rid); EMIT_W(tmp); EMIT_W(c_3ff);
+                } else {
+                    EMIT_W(5u << 16 | SPV_OP_SHR_LOGICAL); EMIT_W(ty_uint); EMIT_W(rid); EMIT_W(raw); EMIT_W(c_30);
+                }
+                i += len;
+                continue;
+            } else if (ptr < orig_bound && packed_var[ptr] && ty_v4uint && rty == ty_v4uint) {
+                uint32_t rawv = bound++, raw = bound++, r = bound++, t1 = bound++, g = bound++, t2 = bound++, b = bound++, a = bound++;
+                EMIT_W(w[i]); EMIT_W(rty); EMIT_W(rawv); EMIT_W(ptr);
+                for (uint32_t k = 4; k < len; k++) EMIT_W(w[i + k]);
+                EMIT_W(5u << 16 | SPV_OP_COMPOSITE_EXTRACT); EMIT_W(ty_uint); EMIT_W(raw); EMIT_W(rawv); EMIT_W(0u);
+                EMIT_W(5u << 16 | SPV_OP_BITWISE_AND); EMIT_W(ty_uint); EMIT_W(r); EMIT_W(raw); EMIT_W(c_3ff);
+                EMIT_W(5u << 16 | SPV_OP_SHR_LOGICAL); EMIT_W(ty_uint); EMIT_W(t1); EMIT_W(raw); EMIT_W(c_10);
+                EMIT_W(5u << 16 | SPV_OP_BITWISE_AND); EMIT_W(ty_uint); EMIT_W(g); EMIT_W(t1); EMIT_W(c_3ff);
+                EMIT_W(5u << 16 | SPV_OP_SHR_LOGICAL); EMIT_W(ty_uint); EMIT_W(t2); EMIT_W(raw); EMIT_W(c_20);
+                EMIT_W(5u << 16 | SPV_OP_BITWISE_AND); EMIT_W(ty_uint); EMIT_W(b); EMIT_W(t2); EMIT_W(c_3ff);
+                EMIT_W(5u << 16 | SPV_OP_SHR_LOGICAL); EMIT_W(ty_uint); EMIT_W(a); EMIT_W(raw); EMIT_W(c_30);
+                EMIT_W(7u << 16 | SPV_OP_COMPOSITE_CONSTRUCT); EMIT_W(ty_v4uint); EMIT_W(rid); EMIT_W(r); EMIT_W(g); EMIT_W(b); EMIT_W(a);
+                i += len;
+                continue;
+            }
+        }
+        for (uint32_t k = 0; k < len; k++) EMIT_W(w[i + k]);
+        i += len;
+    }
+#undef EMIT_W
+    o[3] = bound;
+    *out_n = (uint64_t)len_o;
+    free(var_loc); free(packed_var); free(c_has); free(c_val); free(ac_comp);
+    return o;
+}
+
 // Two fixes for what the translator declares but a shader does not use (NULL: nothing to change):
 //  - the fragment shader interlock capability and extension, which Ryujinx adds to every fragment shader when the host
 //    reports interlock support (SpirvGenerator.cs) and vk_device.c does not enable; kept when the shader interlocks;
@@ -792,16 +938,16 @@ static uint32_t *spirv_add_outputs(const uint32_t *w, uint64_t n, uint32_t missi
 //    9 distances exceed maxCombinedClipAndCullDistances (8 on the RX 9070). Ryujinx never accesses CullDistance; the
 //    member goes when it is the struct's last and no access chain selects it.
 static uint32_t *spirv_fixup(const uint32_t *w, uint64_t n, uint64_t *out_n) {
-    enum { OP_EXTENSION = 10, OP_CAPABILITY = 17, OP_MEMBER_NAME = 6, OP_EXECUTION_MODE = 16, OP_TYPE_ARRAY = 28,
+    enum { OP_EXTENSION = 10, OP_ENTRY_POINT = 15, OP_CAPABILITY = 17, OP_MEMBER_NAME = 6, OP_EXECUTION_MODE = 16, OP_TYPE_ARRAY = 28,
            OP_TYPE_STRUCT = 30, OP_CONSTANT = 43, OP_MEMBER_DECORATE = 72, OP_ACCESS_CHAIN = 65, OP_IN_BOUNDS_ACCESS_CHAIN = 66,
            OP_BEGIN_INTERLOCK = 5364, OP_END_INTERLOCK = 5365, CAP_SAMPLE_INTERLOCK = 5363, CAP_PIXEL_INTERLOCK = 5378,
-           CAP_RATE_INTERLOCK = 5372, BUILTIN_CLIP = 3, BUILTIN_CULL = 4 };
+           CAP_RATE_INTERLOCK = 5372, DEC_NO_CONTRACTION = 42, EXEC_FRAGMENT = 4, BUILTIN_CLIP = 3, BUILTIN_CULL = 4 };
     if (n < 5) return NULL;
     uint32_t bound = w[3] < (1u << 22) ? w[3] : (1u << 22);
     uint32_t *val = calloc(bound, sizeof *val), *elem = calloc(bound, sizeof *elem), *len = calloc(bound, sizeof *len),
              *pointee = calloc(bound, sizeof *pointee), *var_type = calloc(bound, sizeof *var_type);
     uint32_t *o = NULL;
-    int interlock_used = 0, interlock_declared = 0, cull_ok = 0;
+    int interlock_used = 0, interlock_declared = 0, cull_ok = 0, nc_found = 0, is_frag = 0;
     uint32_t cull_struct = 0, cull_member = 0, clip_member = ~0u, members = 0, member_types[8] = {0};
     if (!val || !elem || !len || !pointee || !var_type) goto out;
     for (uint64_t i = 5; i < n;) {
@@ -826,8 +972,17 @@ static uint32_t *spirv_fixup(const uint32_t *w, uint64_t n, uint64_t *out_n) {
             if (t < bound && t && elem[t] == cull_struct) k = 4;   // arrayed per-vertex block
             if ((t == cull_struct || k == 4) && k + 1 < l && a[k] < bound && val[a[k]] == cull_member) cull_struct = 0;
         }
+#ifdef __APPLE__
+        else if (op == OP_ENTRY_POINT && l >= 2 && a[0] == EXEC_FRAGMENT) is_frag = 1;
+        else if (op == SPV_OP_DECORATE && l >= 3 && a[1] == DEC_NO_CONTRACTION) nc_found = 1;
+#endif
         i += l;
     }
+#ifdef __APPLE__
+    // Strip NoContraction on Fragment Shaders only: preserves exact Vertex/Compute skinning & bit-hack math
+    // while eliminating Fragment [[clang::optnone]] overhead in Metal.
+    if (!is_frag) nc_found = 0;
+#endif
     VkCtx *c = vk_ctx();
     uint32_t limit = c ? c->props.limits.maxCombinedClipAndCullDistances : 8;
     if (cull_struct && members && members <= 8 && cull_member == members - 1 && clip_member < members) {
@@ -836,7 +991,7 @@ static uint32_t *spirv_fixup(const uint32_t *w, uint64_t n, uint64_t *out_n) {
         cull_ok = clip_n + cull_n > limit && clip_n <= limit;
     }
     int strip = interlock_declared && !interlock_used;
-    if (!strip && !cull_ok) goto out;
+    if (!strip && !cull_ok && !nc_found) goto out;
     o = malloc(n * 4);
     if (!o) goto out;
     uint64_t on = 5;
@@ -847,6 +1002,9 @@ static uint32_t *spirv_fixup(const uint32_t *w, uint64_t n, uint64_t *out_n) {
         int drop = 0;
         if (strip && op == OP_CAPABILITY && (a[0] == CAP_PIXEL_INTERLOCK || a[0] == CAP_SAMPLE_INTERLOCK || a[0] == CAP_RATE_INTERLOCK)) drop = 1;
         if (strip && op == OP_EXTENSION && l >= 2 && !strncmp((const char *)a, "SPV_EXT_fragment_shader_interlock", (l - 1) * 4)) drop = 1;
+#ifdef __APPLE__
+        if (nc_found && op == SPV_OP_DECORATE && l >= 3 && a[1] == DEC_NO_CONTRACTION) drop = 1;
+#endif
         if (cull_ok && (op == OP_MEMBER_DECORATE || op == OP_MEMBER_NAME) && l >= 3 && a[0] == cull_struct && a[1] == cull_member) drop = 1;
         if (!drop) {
             memcpy(o + on, w + i, l * 4);
@@ -1060,6 +1218,43 @@ static int64_t bindings_sort(Bindings *B, uint64_t *h) {
     return total;
 }
 
+#ifdef __APPLE__
+// MoltenVK does not use Metal Argument Buffers for push descriptor sets, so any push set whose bindings exceed
+// Metal's direct per-stage resource slots (16 samplers, 128 textures, 31 buffers incl. vertex/internal buffers)
+// fails MSL compilation. Falling back to a normal descriptor set (l->push = 0) lets MoltenVK use Argument Buffers.
+static int mvk_push_ok(const VkDescriptorSetLayoutBinding *b, uint32_t n) {
+    uint32_t smpl[3] = {0}, tex[3] = {0}, buf[3] = {0};
+    static const VkShaderStageFlags st[3] = {VK_SHADER_STAGE_VERTEX_BIT, VK_SHADER_STAGE_FRAGMENT_BIT, VK_SHADER_STAGE_COMPUTE_BIT};
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t c = b[i].descriptorCount;
+        for (int s = 0; s < 3; s++) {
+            if (!(b[i].stageFlags & st[s])) continue;
+            switch (b[i].descriptorType) {
+            case VK_DESCRIPTOR_TYPE_SAMPLER: smpl[s] += c; break;
+            case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER: smpl[s] += c; tex[s] += c; break;
+            case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
+            case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:
+            case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
+            case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER: tex[s] += c; break;
+            case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
+            case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
+            case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC:
+            case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC: buf[s] += c; break;
+            default: break;
+            }
+            uint32_t max_buf = s == 0 ? 10u : 20u;
+            if (smpl[s] > 16 || tex[s] > 96 || buf[s] > max_buf) {
+                LOG_ONCE("vk_pipeline: using descriptor set (Metal Argument Buffers) for layouts exceeding direct Metal slots");
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+#else
+static int mvk_push_ok(const VkDescriptorSetLayoutBinding *b, uint32_t n) { (void)b, (void)n; return 1; }
+#endif
+
 static Layout *layout_get(Bindings *B) {
     uint64_t h = FNV0;
     int64_t total = bindings_sort(B, &h);
@@ -1071,7 +1266,7 @@ static Layout *layout_get(Bindings *B) {
     if (!l) return NULL;
     l->hash = h, l->n = B->n;
     memcpy(l->b, B->b, B->n * sizeof *B->b);
-    l->push = total <= (int64_t)P.max_push;
+    l->push = total <= (int64_t)P.max_push && mvk_push_ok(l->b, l->n);
     VkDescriptorSetLayoutCreateInfo si = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
                                           .flags = l->push ? VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR : 0,
                                           .bindingCount = l->n, .pBindings = l->b};
@@ -1117,8 +1312,8 @@ static Layout *layout_pair(Bindings *B, Bindings *F) {
     if (!l) return NULL;
     l->hash = h, l->n = n, l->n0 = n0;
     memcpy(l->b, B->b, n * sizeof *B->b);
-    l->push = P.push_stage == GFX_STAGE_VS && tv <= (int64_t)P.max_push;
-    l->push1 = P.push_stage == GFX_STAGE_FS && F->n && tf <= (int64_t)P.max_push;
+    l->push = P.push_stage == GFX_STAGE_VS && tv <= (int64_t)P.max_push && mvk_push_ok(l->b, n0);
+    l->push1 = P.push_stage == GFX_STAGE_FS && F->n && tf <= (int64_t)P.max_push && mvk_push_ok(l->b + n0, n - n0);
     VkDescriptorSetLayoutCreateInfo s0 = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
                                           .flags = l->push ? VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR : 0,
                                           .bindingCount = n0, .pBindings = l->b};
@@ -1234,7 +1429,7 @@ typedef struct {                       // normalized: zero where the state is dy
     uint8_t n_color, samples, topo_class, minus_w;
     uint8_t clamp, poly_mode, a2c, logic_op;   // logic_op: VkLogicOp + 1 when enabled
     uint8_t blend_en, dsb, fbl, pad;  // dsb: an enabled target blends with a SRC1 factor; fbl: VkPipeState.feedback
-    uint32_t wmask;
+    uint32_t wmask, unpack_1010102_u;
     uint8_t blend[8][6];               // src, dst, op, src alpha, dst alpha, alpha op (VkBlendFactor / VkBlendOp)
     uint32_t attr_fmt[32], attr_off[32];
     uint8_t attr_bind[32];
@@ -1325,6 +1520,13 @@ static void gkey_fill(const VkPipeState *s, GKey *k) {
         for (uint32_t i = 0; i < v.n_bind; i++)
             k->rate[v.b[i].binding] = v.b[i].inputRate == VK_VERTEX_INPUT_RATE_INSTANCE ? 2 : 1;
     }
+    if (needs_1010102_uint_emul()) {
+        for (int l = 0; l < 16; l++) {
+            va_st va;
+            memcpy(&va, &s->vattr[l], sizeof va);
+            if (va.fmt == 0x3E) k->unpack_1010102_u |= 1u << l;
+        }
+    }
 }
 
 // Independent layouts: the outputs the vertex shader lacks from its union with s->fs's inputs added (vs_outs), types in
@@ -1395,6 +1597,11 @@ static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Lay
         }
         // A bound colour target outside the shader's output map gets write mask 0 (target_wmask)
         if (fcode) fm = make_module(fcode, fw);
+    }
+    if (k->unpack_1010102_u) {
+        uint64_t n2 = 0;
+        uint32_t *u = spirv_unpack_1010102_u(vcode, vw, k->unpack_1010102_u, &n2);
+        if (u) { free(vpatched); vcode = vpatched = u; vw = n2; }
     }
     vm = make_module(vcode, vw);
     free(vpatched), free(fpatched);
@@ -1473,7 +1680,8 @@ static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Lay
     plat_mutex_unlock_shared(&cache_use);
     perf_end(PERF_PIPE, p0);   // counts on the render thread only, so background builds stay out of it
     if (r != VK_SUCCESS) {
-        rt_log("vk_pipeline: vkCreateGraphicsPipelines failed (%d)", (int)r);
+        rt_log("vk_pipeline: vkCreateGraphicsPipelines failed (%d) (push=%d n_color=%u depth=%u unpack=%#x)",
+               (int)r, l->push, k->n_color, k->depth, k->unpack_1010102_u);
         pipe = VK_NULL_HANDLE;
     } else {
         perf_count(PERF_CNT_PIPE_BUILT);

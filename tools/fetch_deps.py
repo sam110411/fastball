@@ -118,8 +118,10 @@ def main():
     a.out.mkdir(parents=True, exist_ok=True)
     headers(a.out)
     vma(a.out)
-    sdl3(a.out)
-    import_lib(a.out)
+    if sys.platform != 'darwin':
+        sdl3(a.out)
+    if sys.platform == 'win32':
+        import_lib(a.out)
 
 
 if __name__ == '__main__':

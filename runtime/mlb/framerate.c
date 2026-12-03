@@ -168,7 +168,12 @@ void frame_step_present(uint64_t display_ns, int interval) {
                                                   : "the game's own 60 fps (it steps by whole vsyncs here)");
         g_active = active;
     }
-    int32_t set = active ? 0 : g_game_count;
+#ifdef __APPLE__
+    int32_t fallback = (hz >= 59.5 && g_game_count > 1) ? 1 : g_game_count;
+#else
+    int32_t fallback = g_game_count;
+#endif
+    int32_t set = active ? 0 : fallback;
     if (now != set) *g_count = set;
     // The next timer call may already run with whole vsyncs (the flag is copied right before it): a full carry makes
     // its step at least 1/60 s, never 0. The timer's own bound: its 1/60 constant is this float (0x3c888889).

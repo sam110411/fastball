@@ -46,6 +46,8 @@ from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parent.parent
 FONT = Path('C:/Windows/Fonts/bahnschrift.ttf')
+if not FONT.is_file():
+    FONT = ROOT / 'runtime' / 'gfx' / 'ui' / 'fonts' / 'Roboto-Medium.ttf'
 # The game's letters: a DIN-like face, stem about 0.14 of the cap height; Bahnschrift at weight 430 matches.
 FONT_WEIGHT = 430
 SS = 8   # supersampling: everything is drawn 8 times larger, then each 8x8 square averaged
@@ -194,10 +196,16 @@ def font(cap):
     """Bahnschrift at FONT_WEIGHT, sized so that a capital is cap texels tall (drawn SS times larger)."""
     if cap not in _fonts:
         f = ImageFont.truetype(str(FONT), 100)
-        f.set_variation_by_axes([FONT_WEIGHT, 100])
+        try:
+            f.set_variation_by_axes([FONT_WEIGHT, 100])
+        except OSError:
+            pass
         top, bottom = f.getbbox('H')[1], f.getbbox('H')[3]
         f = ImageFont.truetype(str(FONT), round(100 * cap * SS / (bottom - top)))
-        f.set_variation_by_axes([FONT_WEIGHT, 100])
+        try:
+            f.set_variation_by_axes([FONT_WEIGHT, 100])
+        except OSError:
+            pass
         _fonts[cap] = f
     return _fonts[cap]
 

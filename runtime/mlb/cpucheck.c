@@ -12,10 +12,12 @@
 //
 // tools/build.py compiles this file for baseline x86-64 (-march=x86-64), whatever --cpu says.
 #include <stdio.h>
+#include "host.h"
+
+#if defined(_WIN32) && (defined(__x86_64__) || defined(_M_X64))
 #include <windows.h>
 
 #include "cpulevel.h"
-#include "host.h"
 
 #ifndef RT_CPU_LEVEL
 #define RT_CPU_LEVEL 3
@@ -56,3 +58,15 @@ void cpucheck_log(void) {
     rt_log("cpu: game built for x86-64-v%d, this CPU runs x86-64-v%d%s", RT_CPU_LEVEL, have,
            RT_CPU_LEVEL < have ? " (a faster build fits it: Repair in the setup builds it)" : "");
 }
+#else
+const int rt_runtime_cpu_level = 0;
+void cpucheck_log(void) {
+#if defined(__APPLE__) && defined(__aarch64__)
+    rt_log("cpu: native arm64 (Apple Silicon)");
+#elif defined(__aarch64__)
+    rt_log("cpu: native arm64");
+#else
+    rt_log("cpu: native");
+#endif
+}
+#endif
