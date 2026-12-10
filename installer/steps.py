@@ -20,6 +20,10 @@ data again (the old version's data is removed first: a file of the same name and
 rebuilds. Nothing of the keys file is ever stored, logged or shown; only its path is passed
 to the tools.
 
+A .nup (tools/nup_dump.py) in place of the NSPs holds the game unencrypted, usually with its update: exefs and romfs
+read it instead, into the same game/exefs and game/romfs, and no keys are needed. The update comes from the .nup too
+(--update may be a second .nup that holds it); an update NSP cannot be laid over a .nup's base game.
+
 After TotK Recomp installer/steps.py and runner.py @ v0.4.0 (MIT).
 """
 import datetime
@@ -96,6 +100,19 @@ def sha256_file(path):
     return h.hexdigest()
 
 
+def nup_paths(options):
+    """The game files picked (--base, --update) that are .nup packages, [] for NSPs."""
+    return [str(Path(p).resolve()) for p in (options.base, options.update)   # tools run from the setup folder
+            if p and Path(p).is_file() and detect.is_nup(p)]
+
+
+def nup_game(ctx):
+    """(base package, update package or None) in the .nup files picked (tools/nup_dump.py)."""
+    sys.path.insert(0, str(ctx.layout.tools))
+    import nup_dump
+    return nup_dump.game(nup_paths(ctx.options), detect.TITLE_BASE, detect.UPDATE_VERSIONS)
+
+
 def now_utc():
     return datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 
@@ -116,6 +133,13 @@ class Context:
         """tools/data/expected-<version>.json of the game version this install builds: the picked update's, else the
         installed code's, else the newest."""
         known = {v: json.loads(self.layout.expected(v).read_text(encoding='utf-8')) for v in GAME_VERSIONS}
+        if nup_paths(self.options):
+            try:
+                _, upd = nup_game(self)
+            except ValueError:
+                upd = None   # a damaged .nup: the check step says so
+            if upd and upd.version in detect.UPDATE_VERSIONS:
+                return known[detect.UPDATE_VERSIONS[upd.version]]
         for p in (self.options.update, self.options.base):   # the check step swaps them when picked the other way round
             info = detect.identify(p) if p and Path(p).is_file() else None
             if info and info['kind'] == 'update' and info['version'] in detect.UPDATE_VERSIONS:
@@ -250,6 +274,8 @@ class Check(Step):
 
     def check_files(self, ctx):
         opt = ctx.options
+        if nup_paths(opt):
+            return self.check_nup(ctx)
         for what, p in (('base game', opt.base), ('update', opt.update), ('keys', opt.keys)):
             if not p:
                 raise InstallError(f'Pick the {what} file.')
@@ -282,6 +308,34 @@ class Check(Step):
         if not opt.titlekeys:
             opt.titlekeys = detect.title_keys_for(opt.keys)
 
+    def check_nup(self, ctx):
+        """A .nup: the base game and an update the port runs, both in the .nup files picked. No keys."""
+        opt = ctx.options
+        if not opt.base or not Path(opt.base).is_file():
+            raise InstallError('Pick the base game file.' if not opt.base else f'The base game file was not found: '
+                               f'{opt.base}')
+        if opt.update and not detect.is_nup(opt.update):
+            raise InstallError('With a .nup, the update must be in a .nup too: an update NSP cannot be laid over a '
+                               '.nup\'s game. Pack the update into the .nup with the NUP tool, or pick the base game '
+                               'NSP instead.')
+        try:
+            base, upd = nup_game(ctx)
+        except (OSError, ValueError) as e:
+            raise InstallError(f'The .nup could not be read: {e}. Make it again with the NUP tool.') from None
+        names = ' and '.join(Path(p).name for p in nup_paths(opt))
+        if base is None:
+            raise InstallError(f'{names} holds no MLB The Show 26 base game (title 0100AA7024094000). Make the .nup '
+                               'from your own dump of the game, with its update.')
+        if upd is None:
+            raise InstallError(f'{names} holds the game but no update. The port runs on game versions 1.0.20 and '
+                               '1.0.15: make the .nup again with the 1.0.20 update in it (the NUP tool\'s '
+                               'updates/1310720 folder next to base).')
+        if upd.version not in detect.UPDATE_VERSIONS:
+            raise InstallError(f'The update in {names} is version {upd.version}. The port runs on game versions 1.0.20 '
+                               '(1310720) and 1.0.15 (983040): make the .nup with one of those updates.')
+        ctx.reporter.log(f'check: .nup {names}: base {base.title_id:016X} v{base.version}, update v{upd.version}; '
+                         'no keys needed')
+
 
 # ---- exefs ----------------------------------------------------------------------------------------------------------
 
@@ -296,6 +350,8 @@ class ExeFS(Step):
         return all((ex / n).is_file() for n in ctx.expected['exefs_sha256'])
 
     def run(self, ctx):
+        if nup_paths(ctx.options):
+            return self.run_nup(ctx)
         sys.path.insert(0, str(ctx.layout.tools))
         import nxextract as nx    # numpy and the Windows AES of swcrypto: the bundled Python has them
         from romfs_dump import open_program
@@ -334,6 +390,35 @@ class ExeFS(Step):
                                f'versions {" and ".join(GAME_VERSIONS)}: dump the update again from your Switch.')
         return {}
 
+    def run_nup(self, ctx):
+        """The update's code from the .nup: no keys, the same files and checks as from the NSP."""
+        rep = ctx.reporter
+        rep.progress(self.id, 'Reading the update in the .nup')
+        try:
+            _, upd = nup_game(ctx)
+            files = upd.files('exefs')
+            want = ctx.expected['exefs_sha256']
+            out = ctx.game / 'exefs'
+            out.mkdir(parents=True, exist_ok=True)
+            got = {}
+            for name in want:
+                if name not in files:
+                    continue
+                data = upd.nup.read(files[name])
+                got[name] = hashlib.sha256(data).hexdigest()
+                tmp = out / (name + '.tmp')
+                tmp.write_bytes(data)
+                os.replace(tmp, out / name)
+        except ValueError as e:
+            raise InstallError(f'The .nup could not be read: {e}. Make it again with the NUP tool.') from None
+        bad = [n for n in want if got.get(n) != want[n]]
+        if bad:
+            v = ctx.expected['display_version']
+            raise InstallError(f'The update\'s code in the .nup is not the {v} code ({", ".join(bad)} missing or '
+                               f'different). The port runs on game versions {" and ".join(GAME_VERSIONS)}: make the '
+                               '.nup again from your own dump of the game and that update.')
+        return {}
+
 
 # ---- romfs ----------------------------------------------------------------------------------------------------------
 
@@ -362,10 +447,15 @@ class RomFS(Step):
                 raise InstallError(f'{ctx.game / "romfs"} could not be removed (a file in it is in use): close the game '
                                    'and run the setup again.')
         (ctx.game / 'romfs.version').write_text(f'{want}\n', encoding='utf-8')
-        cmd = [lay.python, '-I', '-X', 'utf8', lay.tools / 'romfs_dump.py', '--keys', opt.keys]
-        if opt.titlekeys:
-            cmd += ['--titlekeys', opt.titlekeys]
-        cmd += [opt.base, opt.update, ctx.game, '--extract-all', '--progress']
+        nups = nup_paths(opt)
+        if nups:   # the base game's data with the update's laid over it, unencrypted: no keys
+            cmd = [lay.python, '-I', '-X', 'utf8', lay.tools / 'nup_dump.py', *nups, ctx.game, '--extract-all',
+                   '--progress', '--update', str(want)]
+        else:
+            cmd = [lay.python, '-I', '-X', 'utf8', lay.tools / 'romfs_dump.py', '--keys', opt.keys]
+            if opt.titlekeys:
+                cmd += ['--titlekeys', opt.titlekeys]
+            cmd += [opt.base, opt.update, ctx.game, '--extract-all', '--progress']
         rep.progress(self.id, 'Checking the game files')
         t0, done0 = time.monotonic(), None
 

@@ -1,7 +1,8 @@
 """Command line: python -m installer --dest DIR [--base NSP --update NSP --keys prod.keys] [--titlekeys FILE]
                                      [--root DIR] [--dlss|--no-dlss] [--fsr|--no-fsr] [--shortcut] [--import-save] [--launcher]
 
-A first install needs the game files and the keys. On a folder with fastball-install.json (resume after a cancel or a
+A first install needs the game files and the keys; a .nup as --base (the game with its update, unencrypted) needs no
+keys and no --update. On a folder with fastball-install.json (resume after a cancel or a
 failure, or update with a newer release) only --dest is needed, unless the extraction must run again. Prints JSON
 events on stdout (events.py). Exit code: 0 done, 1 failed, 2 bad command line, 3 cancelled (Ctrl+C or Ctrl+Break).
 
@@ -86,7 +87,7 @@ def cancel(signum, frame):
 def main(argv=None):
     ap = Parser(prog='python -m installer', description=__doc__.splitlines()[0])
     ap.add_argument('--dest', type=Path, required=True, help='install folder')
-    ap.add_argument('--base', type=Path, help='the base game NSP')
+    ap.add_argument('--base', type=Path, help='the base game NSP, or a .nup with the game and its update (no keys)')
     ap.add_argument('--update', type=Path, help='the update NSP: 1.0.20 or 1.0.15')
     ap.add_argument('--keys', type=Path, help='prod.keys')
     ap.add_argument('--titlekeys', type=Path, help='title.keys (only when the NSPs lack their tickets)')

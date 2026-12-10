@@ -69,6 +69,15 @@ def pfs0_names(path):
         return None
 
 
+def is_nup(path):
+    """Whether path is a .nup package (tools/nup_dump.py): told by its magic, not its name."""
+    try:
+        with open(path, 'rb') as f:
+            return f.read(4) == b'NUP\x01'
+    except OSError:
+        return False
+
+
 def identify(path):
     """{'kind': 'base'|'update'|'other', 'title': int, 'version': int|None} of an NSP, or None when unreadable."""
     entries = pfs0_names(path)

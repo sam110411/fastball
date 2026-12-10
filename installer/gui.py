@@ -450,7 +450,8 @@ class App:
         ttk.Label(b, text='Set up the game', style='Title.TLabel').pack(anchor='w')
         ttk.Label(b, text='No game files are included in this download: the setup builds the game on your PC from your '
                           'own MLB The Show 26 and its 1.0.20 (or 1.0.15) update as NSP files dumped from your Switch, '
-                          'and your Switch\'s prod.keys.', wraplength=self.wrap, style='Muted.TLabel',
+                          'and your Switch\'s prod.keys, or from one .nup of the game with its update (no keys '
+                          'needed).', wraplength=self.wrap, style='Muted.TLabel',
                   justify='left').pack(anchor='w', pady=(px(2), 0))
         self.section(b, 'Your files', top=14)
         grid = ttk.Frame(b)
@@ -459,7 +460,8 @@ class App:
         s = self.settings
         self.vars = {k: tk.StringVar(value=s.get(k, '')) for k in ('base', 'update', 'keys', 'dest')}
         self.notes = {}
-        rows = [('base', 'Base game (NSP)', [('NSP files', '*.nsp')]),
+        rows = [('base', 'Base game (.nup or NSP)', [('Game files', '*.nup *.nsp'), ('NUP files', '*.nup'),
+                                                     ('NSP files', '*.nsp')]),
                 ('update', 'Update 1.0.20 (NSP)', [('NSP files', '*.nsp')]),
                 ('keys', 'Keys (prod.keys)', [('Keys', '*.keys'), ('All files', '*.*')]),
                 ('dest', 'Install folder', None)]
@@ -560,6 +562,10 @@ class App:
             note.configure(text=f'Needs {need}; {free / (1 << 30):.0f} GB free on that disk',
                            style='Bad.TLabel' if free < (2 if done else 37) * (1 << 30) else 'Muted.TLabel')
             return
+        if key != 'base' and self.base_is_nup():
+            note.configure(text='Not needed: your .nup has the update and needs no keys' if not v else
+                           'Not used: your .nup has the update and needs no keys', style='Muted.TLabel')
+            return
         if not v:
             note.configure(text='Not found: pick the file' if key != 'keys' else 'Not found: pick your prod.keys',
                            style='Bad.TLabel')
@@ -578,6 +584,14 @@ class App:
             elif str(note.cget('style')) != 'Ok.TLabel':
                 note.configure(text='Keys file', style='Ok.TLabel')
             return
+        if key == 'base':
+            for k in ('update', 'keys'):   # a .nup makes them unneeded, an NSP needs them again
+                if k in self.notes:
+                    self.validate(k)
+            if detect.is_nup(p):
+                text = self.nup_note(p)
+                note.configure(text=text, style='Ok.TLabel' if text.startswith('MLB') else 'Bad.TLabel')
+                return
         info = detect.identify(p)
         if info is None:
             note.configure(text='Not an NSP file', style='Bad.TLabel')
@@ -592,6 +606,27 @@ class App:
             v = detect.UPDATE_VERSIONS.get(info['version'])
             note.configure(text='MLB The Show 26' + ((f' {v} update' if v else ' update') if key == 'update' else ''),
                            style='Ok.TLabel')
+
+    def base_is_nup(self):
+        v = self.vars['base'].get().strip().strip('"') if 'base' in self.vars else ''
+        return bool(v) and Path(v).is_file() and detect.is_nup(v)
+
+    @staticmethod
+    def nup_note(p):
+        """What the base row says about a .nup: the game and its update, or what is missing (tools/nup_dump.py)."""
+        sys.path.insert(0, str(LAYOUT.tools))
+        try:
+            import nup_dump
+            base, upd = nup_dump.game([str(p)], detect.TITLE_BASE, detect.UPDATE_VERSIONS)
+        except (OSError, ValueError) as e:
+            return f'This .nup could not be read: {e}'
+        if base is None:
+            return 'This .nup holds no MLB The Show 26 base game'
+        if upd is None:
+            return 'This .nup holds no update: make it again with the 1.0.20 update'
+        v = detect.UPDATE_VERSIONS.get(upd.version)
+        return f'MLB The Show 26 with its {v} update (.nup, no keys needed)' if v else \
+            f'Update version {upd.version} in this .nup: the port needs 1.0.20 (1310720) or 1.0.15 (983040)'
 
     def browse(self, key, types):
         cur = self.vars[key].get()
@@ -613,15 +648,18 @@ class App:
             self.form_error.configure(text=f'Pick an install folder of its own, such as {LAYOUT.default_dest()}.')
             return
         resume = state_file(v['dest']).is_file()
+        nup = self.base_is_nup()   # the update and keys are in it or not needed
         if not resume:
             for k, what in (('base', 'base game'), ('update', 'update'), ('keys', 'prod.keys')):
-                if not v[k] or not Path(v[k]).is_file():
+                if (not v[k] or not Path(v[k]).is_file()) and not (nup and k != 'base'):
                     self.form_error.configure(text=f'Pick the {what} file.')
                     return
         self.settings.update(v)
         save_settings(self.settings)
         args = ['--dest', v['dest']]
         for k in ('base', 'update', 'keys'):
+            if nup and k != 'base':
+                continue
             if v[k] and Path(v[k]).is_file():
                 args += [f'--{k}', v[k]]
         args += [f'--{k.replace("_", "-")}' for k, var in self.opt.items() if var.get()]

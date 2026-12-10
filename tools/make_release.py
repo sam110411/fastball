@@ -79,13 +79,13 @@ LLVM_BIN = {'clang.exe', 'clang++.exe', 'clang-23.exe', 'ld.lld.exe', 'llvm-ar.e
             'libwinpthread-1.dll', 'libffi-8.dll'}
 LLVM_SKIP_DIRS = {'aarch64-w64-mingw32', 'armv7-w64-mingw32', 'i686-w64-mingw32', 'busybox', 'python', 'share'}
 # tools/ the setup runs (and what they import)
-TOOLS_FILES = ['build.py', 'check_content.py', 'romfs_dump.py', 'nxextract.py', 'ncastorage.py', 'swcrypto.py',
-               'hostmem.py', 'data/expected-1.0.15.json', 'data/expected-1.0.20.json', 'data/patches-1.0.15.txt',
-               'data/patches-1.0.20.txt']   # hostmem: recomp/gen.py sizes its workers with it
+TOOLS_FILES = ['build.py', 'check_content.py', 'romfs_dump.py', 'nup_dump.py', 'nxextract.py', 'ncastorage.py',
+               'swcrypto.py', 'hostmem.py', 'data/expected-1.0.15.json', 'data/expected-1.0.20.json',
+               'data/patches-1.0.15.txt', 'data/patches-1.0.20.txt']   # hostmem: recomp/gen.py sizes its workers with it
 # Every script the setup runs: smoke() starts each with --help on the folder's own Python, so a missing import stops
 # the release instead of a player's install (recomp/gen.py's hostmem did, after the 37 GB extraction)
-SETUP_SCRIPTS = ['recomp/gen.py', 'tools/build.py', 'tools/romfs_dump.py', 'tools/equipment/equipment.py',
-                 'tools/packages/server.py']
+SETUP_SCRIPTS = ['recomp/gen.py', 'tools/build.py', 'tools/romfs_dump.py', 'tools/nup_dump.py',
+                 'tools/equipment/equipment.py', 'tools/packages/server.py']
 # The only executables and libraries a release may hold (folders are prefixes); anything else stops the release
 EXE_ALLOWED = ('Fastball.exe', 'python/', 'llvm/', 'bin/ninja.exe', 'bin/totk_xlate.exe', 'runtime/deps/bin/SDL3.dll',
                'runtime/deps/lib/vulkan-1.lib', 'runtime/libmlbrt.a')
@@ -98,6 +98,8 @@ You need:
 - MLB The Show 26 (NSP) and its 1.0.20 update (NSP; the 1.0.15 update works too), dumped from your own Nintendo
   Switch;
 - prod.keys from your own Switch (the setup finds it in Ryujinx's or yuzu's folder by itself);
+- or instead of both: one .nup of the game with its update (made with the NUP tool from your own dump), which needs
+  no keys;
 - about 40 GB free, Windows 10 or 11 (64-bit), a CPU with AVX2 and a graphics card with Vulkan 1.3.
 
 No game files, keys or code of the game are in this download, and the setup never uploads anything. The game is
@@ -362,7 +364,8 @@ def check_folder(out):
 def smoke(out):
     py = out / 'python' / 'python.exe'
     env = clean_env(out / 'python')
-    r = subprocess.run([str(py), '-I', '-c', 'import tkinter, numpy, lz4.block, installer.steps, nxextract, ncastorage; '
+    r = subprocess.run([str(py), '-I', '-c', 'import tkinter, numpy, lz4.block, compression.zstd, installer.steps, '
+                        'nxextract, ncastorage, nup_dump; '
                         'print("python ok: Tcl", tkinter.Tcl().eval("info patchlevel"), "numpy", numpy.__version__)'],
                        cwd=out, env=env, capture_output=True, text=True)
     if r.returncode:

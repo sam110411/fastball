@@ -86,6 +86,7 @@ class Layout:
     def missing(self):
         """Paths the steps need that do not exist."""
         need = [self.python, self.tools / 'build.py', self.tools / 'romfs_dump.py', self.tools / 'nxextract.py',
+                self.tools / 'nup_dump.py',
                 self.tools / 'equipment' / 'equipment.py', self.tools / 'packages' / 'server.py',
                 self.recomp / 'gen.py', self.llvm / 'bin' / 'clang.exe', self.deps / 'lib' / 'vulkan-1.lib',
                 self.deps / 'bin' / 'SDL3.dll', self.runtime_lib, self.ninja, self.xlate]
