@@ -10,13 +10,13 @@
 // Copyright (c) 2026 Peiikai): dark green panels, gold accents, the tab bar with L / R or Q / E, the window over a
 // dimmed game, two-pane option rows (option_rows.cpp).
 //
-// fastball: MLB's pages (Graphics, Display, Game, Sound, Controls, Advanced) over the settings this port reads,
-// with TotK's performance overlay (F10) and its Advanced helpers; English text only. TotK's translated catalog, its
-// mods, cheats, amiibo and key binding pages and its TotK-only rows (resolution patches, shadows, DLSS, HDR, frame
-// limit, motion, mouse) are not ported. F1, or
-// Minus and Plus together on the pad (Back and Start, hid.c), open and close it; B or Esc close it. While it is open the
-// game keeps running and gets an idle controller (hid.c). Changes apply at once and go into mlb.cfg (cfg_save).
-// Closed, it costs one atomic load per present on top of the F12 capture check (gfx_stubs.c mlb_capture_tick).
+// fastball: MLB's pages (Graphics, Display, Game, Diamond Dynasty, Sound, Controls, Advanced) over the settings this
+// port reads, with TotK's performance overlay (F10) and its Advanced helpers; English text only. TotK's translated
+// catalog, its mods, cheats, amiibo and key binding pages and its TotK-only rows (resolution patches, shadows, DLSS,
+// HDR, frame limit, motion, mouse) are not ported. F1, or Minus and Plus together on the pad (Back and Start, hid.c),
+// open and close it; B or Esc close it. While it is open the game keeps running and gets an idle controller (hid.c).
+// Changes apply at once and go into mlb.cfg (cfg_save). Closed, it costs one atomic load per present on top of the F12
+// capture check (gfx_stubs.c mlb_capture_tick).
 #include <atomic>
 #include <math.h>
 #include <stdio.h>
@@ -275,8 +275,9 @@ extern "C" void menu_vk_release(void) {
 extern "C" int menu_font_check(void) { return 1; }
 
 // ---- the pages
-enum { TAB_GRAPHICS, TAB_DISPLAY, TAB_GAME, TAB_SOUND, TAB_CONTROLS, TAB_ADVANCED, TAB_COUNT };
-static const char *const kTabNames[TAB_COUNT] = {"Graphics", "Display", "Game", "Sound", "Controls", "Advanced"};
+enum { TAB_GRAPHICS, TAB_DISPLAY, TAB_GAME, TAB_DD, TAB_SOUND, TAB_CONTROLS, TAB_ADVANCED, TAB_COUNT };
+static const char *const kTabNames[TAB_COUNT] = {"Graphics", "Display", "Game", "Diamond Dynasty", "Sound", "Controls",
+                                                 "Advanced"};
 static int g_tab;               // the tab shown
 static int g_tab_request = -1;  // select this tab at the next layout; -1 none
 static int g_focus_page = -1;   // this tab's first row takes the cursor once it is shown; -1 none
@@ -286,7 +287,8 @@ static bool g_modal;            // a confirmation is open: B and Esc close it, n
 static const char *const kMenuKeys[] = {
     "RENDER_SCALE", "UPSCALER", "SHARPNESS", "DLSS", "DLSS_PRESET", "FSR", "FSR_VERSION", "FSR_SHARPNESS", "AA", "AA_STRENGTH", "ANISO", "COLOR_PRESET", "COLOR_BRIGHTNESS", "COLOR_CONTRAST", "COLOR_SATURATION",
     "COLOR_GAMMA", "FULLSCREEN", "WINDOW_SIZE", "VK_PRESENT", "FPS_LIMIT", "ASPECT", "GPU_INDEX", "PERF_OVERLAY", "FRAME_QUEUE",
-    "ASSUME_FOCUS", "KEEP_TUTORIALS", "RTTS_AUTOSAVE", "WALKUP_LIGHT", "WALKUP_LEADERS", "VOLUME", "PAD_MAP", "PAD_PLAYERS", "PROMPTS", "RUMBLE", "RUMBLE_STRENGTH", "STICK_DEADZONE", "LSTICK_DEADZONE",
+    "ASSUME_FOCUS", "KEEP_TUTORIALS", "RTTS_AUTOSAVE", "DIAMOND_DYNASTY", "DD_MAX_STUBS", "DD_UNLOCK_ALL_CARDS",
+    "DD_UNLOCK_ALL_STADIUMS", "DD_UNLOCK_ALL_COSMETICS", "WALKUP_LIGHT", "WALKUP_LEADERS", "VOLUME", "PAD_MAP", "PAD_PLAYERS", "PROMPTS", "RUMBLE", "RUMBLE_STRENGTH", "STICK_DEADZONE", "LSTICK_DEADZONE",
     "RSTICK_DEADZONE", "ASYNC_PREEMPT", "REPLAY_ASYNC", "PIPE_WAIT", "PIPE_SKIP", "LIB_PREBUILD",
     "LIB_PREBUILD_THREADS", "PIPE_PREBUILD", "PREWARM_XLATE", "GPL", "ASTC", "MEMORY", "TEX_ALIAS",
     "TEX_VRAM_PRESSURE", "ASTC_BC", "LOD_GUARD", "FIX_C0", "FIX_ZERO", "BIND_SKIP", "SHADER_MEMO", "PIPE_MEMO",
@@ -669,6 +671,38 @@ static void tab_game(float scale) {
     opt_end();
 }
 
+// ---- fastball: Diamond Dynasty. The packages server (tools/packages, ddbridge.py) reads these from mlb.cfg when it
+// starts with the game, so each applies after a restart. They need the setup's Diamond Dynasty option, which adds the
+// packages server (MLB_OFFLINE_PACKAGES) and the card list.
+static void tab_dd(float scale) {
+    const char *no_server = cfg_bool("OFFLINE_PACKAGES") ? nullptr
+                          : "Needs the setup's Diamond Dynasty option (Road to the Show packages with Diamond Dynasty)";
+    const char *dd_off = no_server ? no_server : cfg_bool("DIAMOND_DYNASTY") ? nullptr : "Diamond Dynasty is off";
+    opt_begin("##dd", scale);
+    opt_unavailable(no_server);
+    opt_toggle("DIAMOND_DYNASTY", "Diamond Dynasty offline",
+               "Diamond Dynasty without a connection: your team, cards, packs, Stubs and progress are kept on this PC "
+               "by the local packages server. Ranked, Battle Royale, Events and the other online modes stay "
+               "unavailable. Off, Diamond Dynasty is not reachable, as before. Applies after a restart.");
+    opt_group("Wallet and cards");
+    opt_unavailable(dd_off);
+    opt_toggle("DD_MAX_STUBS", "Max Stubs",
+               "The wallet always shows 9,999,999 Stubs and buying never lowers it. Off, you have a real balance that "
+               "you earn in games and programs. Applies after a restart.");
+    opt_unavailable(dd_off);
+    opt_toggle("DD_UNLOCK_ALL_CARDS", "Unlock all cards",
+               "Every card can go in a squad without owning it. Off, only the cards you have earned or bought. Applies "
+               "after a restart.");
+    opt_unavailable(dd_off);
+    opt_toggle("DD_UNLOCK_ALL_STADIUMS", "Unlock all stadiums",
+               "Every stadium can be picked for Diamond Dynasty games. Off, none is bought. Applies after a restart.");
+    opt_unavailable(dd_off);
+    opt_toggle("DD_UNLOCK_ALL_COSMETICS", "Unlock all equipment and unlockables",
+               "Every bat skin, pair of socks, icon and banner in the game files is yours to equip. Off, none. Applies "
+               "after a restart.");
+    opt_end();
+}
+
 static void tab_sound(float scale) {
     opt_begin("##sound", scale);
     opt_slider("VOLUME", "Volume", 0, 100, "Master volume of the game: crowd, commentary, music and effects.", 5,
@@ -812,7 +846,13 @@ static void restart_confirm(void) {
 }
 
 static void reset_all(void) {
-    int done = cfg_reset(kMenuKeys, N_MENU_KEYS);
+    // fastball: every key but DIAMOND_DYNASTY: the setup's option turned it on (its default, off, would take Diamond
+    // Dynasty away)
+    const char *keys[N_MENU_KEYS];
+    int n = 0;
+    for (const char *k : kMenuKeys)
+        if (strcmp(k, "DIAMOND_DYNASTY")) keys[n++] = k;
+    int done = cfg_reset(keys, n);
     opt_save_soon();
     rt_log("menu: reset %d settings to their defaults", done);
 }
@@ -909,7 +949,7 @@ static void tab_advanced(float scale) {
     }
     bool ask_reset = opt_button("##reset", "Reset all settings to defaults",
                                 "Every setting on every tab back to its default, written to mlb.cfg. Settings an "
-                                "environment variable fixes stay.");
+                                "environment variable fixes stay, and so does Diamond Dynasty offline.");
     opt_end();
     if (ask_reset) ImGui::OpenPopup("##reset_confirm");   // at the level BeginPopupModal looks it up
     if (confirm_popup("##reset_confirm", "Reset every setting to its default?", "Reset", nullptr, false, "##reset"))
@@ -960,6 +1000,7 @@ static void layout_menu(uint32_t w, uint32_t h, float scale) {
             case TAB_GRAPHICS: tab_graphics(scale); break;
             case TAB_DISPLAY: tab_display(scale); break;
             case TAB_GAME: tab_game(scale); break;
+            case TAB_DD: tab_dd(scale); break;
             case TAB_SOUND: tab_sound(scale); break;
             case TAB_CONTROLS: tab_controls(scale); break;
             case TAB_ADVANCED: tab_advanced(scale); break;

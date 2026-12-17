@@ -28,6 +28,13 @@ static const CfgMeta metas[] = {
     {"OFFLINE_PACKAGES", "0", "0|1", RESTART},   // packages.c: Road to the Show's Packages from a server on this PC
     {"KEEP_TUTORIALS", "1", "0|1", RESTART},   // tutorials.c: finished tutorials stay finished (profile/tutorials-seen.txt)
     {"RTTS_AUTOSAVE", "1", "0|1", RESTART},   // rtts_autosave.c: hub upgrades saved when their screen is left
+    // the packages server (tools/packages ddbridge.py) reads these from mlb.cfg when the game starts it: Diamond
+    // Dynasty offline (show26-pc's server) beside the packs, and its options (menu.cpp, the Diamond Dynasty tab)
+    {"DIAMOND_DYNASTY", "0", "0|1", RESTART},
+    {"DD_MAX_STUBS", "0", "0|1", RESTART},   // the wallet always shows 9,999,999 Stubs
+    {"DD_UNLOCK_ALL_CARDS", "0", "0|1", RESTART},   // every card can go in a squad without owning it
+    {"DD_UNLOCK_ALL_STADIUMS", "1", "0|1", RESTART},   // every stadium can be picked for Diamond Dynasty games
+    {"DD_UNLOCK_ALL_COSMETICS", "1", "0|1", RESTART},   // every bat skin, pair of socks, icon and banner is owned
     {"CACHE_STORAGE", "1", "0|1", RESTART},   // cache_storage.c: the game's FS_GameData exists (custom cameras)
     {"WALKUP_LIGHT", "1", "0|1", RESTART},   // tools/data/patches-*.txt: no lighting freeze before each pitch
     {"WALKUP_LEADERS", "1", "0|1", RESTART},   // tools/data/patches-*.txt: league leaders built once per inning change

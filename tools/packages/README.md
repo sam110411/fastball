@@ -8,6 +8,9 @@ Packages screen, pack opening and rewards work without a connection.
 It is an option of the setup ("Add Road to the Show packages") and a button on its launcher screen, or
 `--packages` / `--no-packages` on the setup's command line. It is off unless the player turns it on.
 
+Diamond Dynasty runs on the same server: the setup's "Add Diamond Dynasty offline" option (`--diamond-dynasty`)
+turns it on and downloads the public card list. See [README-DD.md](README-DD.md).
+
 ## What the player gets
 
 - Three packs to start with (Standard, Gold, Diamond).

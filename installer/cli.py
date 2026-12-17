@@ -111,6 +111,11 @@ def main(argv=None):
     ap.add_argument('--no-packages', action='store_true',
                     help='take the packages out again; this unlocks all equipment items in every Road to the Show '
                          'save')
+    ap.add_argument('--diamond-dynasty', action='store_true',
+                    help='Diamond Dynasty offline on the packages server (adds the packages): downloads the public '
+                         'card list, card pictures and item lists from theshow.com, about half an hour the first time')
+    ap.add_argument('--no-diamond-dynasty', action='store_true',
+                    help="turn Diamond Dynasty off again (the player's team and the downloads stay)")
     ap.add_argument('--cpu', choices=('auto', 'v3', 'v2'), default='auto',
                     help='the instruction set the game is built for: auto (default: from the CPU), v3 (AVX2) or v2 '
                          '(SSE4.2, slower: for CPUs without AVX2, or to test that build)')

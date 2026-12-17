@@ -480,13 +480,16 @@ class App:
         # shortcuts off by default: the port lives in its folder, and deleting the folder removes all of it
         self.opt = {'shortcut': tk.BooleanVar(value=False),
                     'import_save': tk.BooleanVar(value=False), 'equipment': tk.BooleanVar(value=False),
-                    'packages': tk.BooleanVar(value=False)}
+                    'packages': tk.BooleanVar(value=False), 'diamond_dynasty': tk.BooleanVar(value=False)}
         ttk.Checkbutton(opts, text='Shortcuts on the desktop and in the Start menu',
                         variable=self.opt['shortcut']).pack(anchor='w')
         ttk.Checkbutton(opts, text='Unlock all Road to the Show equipment for offline play (adds a few minutes)',
                         variable=self.opt['equipment']).pack(anchor='w')
         ttk.Checkbutton(opts, text='Add Road to the Show packages: earn equipment from packs like the online game '
                                    '(items start locked)', variable=self.opt['packages']).pack(anchor='w')
+        ttk.Checkbutton(opts, text='Add Diamond Dynasty offline (adds the packages, so Road to the Show equipment starts '
+                                   'locked; downloads the card list and pictures, about half an hour)',
+                        variable=self.opt['diamond_dynasty']).pack(anchor='w')
         # the upscalers are not a choice here: the setup downloads what this PC's graphics card runs (steps.py
         # Finish.upscalers) and the game's settings turn them on; this line says what it found
         self.gpu_note = ttk.Label(opts, text='', style='Muted.TLabel', wraplength=self.wrap, justify='left')
@@ -833,6 +836,13 @@ class App:
         option('Packages', on, '--no-packages' if on else '--packages',
                'Removing packages will unlock all equipment items in every Road to the Show save' if on else
                'Adding packages will lock all equipment items until you earn them from packs')
+        packages_on = bool((steps.get('packages') or {}).get('installed'))
+        on = bool((steps.get('diamond_dynasty') or {}).get('installed'))
+        option('Diamond Dynasty', on, '--no-diamond-dynasty' if on else '--diamond-dynasty',
+               'Options in the game: F1, Diamond Dynasty' if on else
+               'Adding Diamond Dynasty downloads the card list and pictures (about half an hour)' if packages_on else
+               'Adding Diamond Dynasty adds the packages, which locks all equipment items in every Road to the Show '
+               'save until you earn them from packs, and downloads the card list and pictures (about half an hour)')
         self.settings['dest'] = str(dest)
         save_settings(self.settings)
         if not self.selftest and not self.update_checked:

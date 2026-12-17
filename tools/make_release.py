@@ -431,7 +431,8 @@ def smoke_packages(out):
             shutil.copy2(f, py / f.name)
     library = next(py.glob('python3??.zip'))
     (py / (library.stem + '._pth')).write_text(library.name + '\n.\n', encoding='ascii')
-    code = ('import sys; sys.path.insert(0, sys.argv[1]); import ssl, server, handlers, cert, rpc; '
+    code = ('import sys; sys.path.insert(0, sys.argv[1]); import ssl, server, handlers, cert, rpc, ddbridge, dd, '
+            'dd_cosmetics, card_import26, card_art26, card_art_runtime, fetch_cosmetics; '
             'ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); print("packages server imports on its python copy")')
     r = subprocess.run([str(py / 'python.exe'), '-I', '-X', 'utf8', '-c', code, str(folder)], cwd=folder,
                        env=clean_env(), capture_output=True, text=True, timeout=60)
