@@ -192,6 +192,14 @@ class DiamondDynasty(unittest.TestCase):
         self.assertEqual(len(self.call('content_update.latest', content_update_type='RTTS')), 0)
 
 
+class MiniSeasonSchedule(DiamondDynasty):
+    def test_days_say_how_many_games_they_have(self):
+        """The title looks for the opponent, and with it the club's logo, among num_games games of a day."""
+        self.make_team()
+        days = self.call('arena_mini_season.enter', run_id='1', game_length='3').findall('mini_season/schedule/day')
+        self.assertEqual({(day.get('num_games'), len(day)) for day in days}, {('4', 4)})
+
+
 if __name__ == '__main__':
     unittest.main()
 

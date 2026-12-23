@@ -240,7 +240,8 @@ def show_run(dd, season, run, new, response, node, team_id, account_id):
     played_playoffs = [[(row['home'], row['away'])] for row in run['results'][len(DAYS):]]
     next_playoff = [[matchup]] if day >= len(DAYS) and matchup else []
     for fixtures in (*DAYS, *played_playoffs, *next_playoff):
-        schedule_day = node(schedule, 'day')
+        # Without num_games the title finds no opponent and draws the same wrong logo for every club.
+        schedule_day = node(schedule, 'day', num_games=len(fixtures))
         for home, away in fixtures:
             node(schedule_day, 'game', home_team=home, away_team=away)
     stats = run.get('stats', {})
