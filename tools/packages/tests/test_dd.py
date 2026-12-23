@@ -197,6 +197,29 @@ if __name__ == '__main__':
 
 
 @unittest.skipUnless(STATS and (STATS / 'PLAYERS_LIVE.BIN').is_file(), 'DD_TEST_STATS: no roster files')
+class MiniSeasonRestart(DiamondDynasty):
+    def test_yes_after_the_last_game_starts_a_new_season(self):
+        """"Your current season has ended. Would you like to start a new mini-season?" sends start_new 2."""
+        import dd_mini
+        self.make_team()
+        self.call('arena_mini_season.enter', run_id='1', game_length='3')
+        dd, season = ddbridge.DD, dd_mini.CLASSIC
+        lost = [dict(home=home, away=away, winner=home or away, loser=0)
+                for home, away in (day[0] for day in dd_mini.DAYS)]
+
+        def play(results):
+            dd.save(dd_mini.with_run(dd.state, season, dict(dd_mini.get_run(dd.state, 1), results=results)))
+
+        play(lost[:20])         # a season that is not over keeps its games
+        self.call('arena_mini_season.enter', run_id='1', start_new='2')
+        self.assertEqual(len(dd_mini.get_run(dd.state, 1)['results']), 20)
+        play(lost)
+        self.assertEqual(self.call('arena_mini_season.enter', run_id='1').find('mini_season').get('state'), '5')
+        mini = self.call('arena_mini_season.enter', run_id='1', start_new='2').find('mini_season')
+        self.assertEqual((mini.get('state'), mini.get('is_new'), mini.get('cur_game')), ('0', '1', '0'))
+
+
+@unittest.skipUnless(STATS and (STATS / 'PLAYERS_LIVE.BIN').is_file(), 'DD_TEST_STATS: no roster files')
 class SwitchBuildPage(DiamondDynasty):
     def test_own_team_wears_its_own_uniform(self):
         self.make_team()

@@ -409,7 +409,8 @@ def enter(dd, season, response, params, node, team_id, account_id):
     if requested not in (0, 1, 3, 9):
         raise DDRequestError('Unsupported Mini Seasons game length.')
     length = requested if requested in (3, 9) else (run or {}).get('game_length', GAME_LENGTH)
-    restart = bool(run and int(params.get('start_new', 0)) == 1
+    # 1 comes from the start screen of a season, 2 from Yes on "Your current season has ended".
+    restart = bool(run and int(params.get('start_new', 0)) in (1, 2)
                    and postseason(run, rankings(run, season)[1])[1] is None)
     new = run is None or restart
     if new:
