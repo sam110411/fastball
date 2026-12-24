@@ -375,6 +375,14 @@ class CardAnimations(unittest.TestCase):
 
 
 @unittest.skipUnless(STATS and (STATS / 'PLAYERS_LIVE.BIN').is_file(), 'DD_TEST_STATS: no roster files')
+class LocalAccount(unittest.TestCase):
+    def test_the_account_has_the_id_of_its_club(self):
+        """The title knows the player's own club by it; else a Mini Season's menus show the CPU club's logo for it."""
+        import dd
+        import login
+        self.assertEqual({login.ACCOUNT.account_id, ddbridge.ACCOUNT[0], dd.LOCAL_ACCOUNT_ID}, {dd.TEAM_ID})
+
+
 class SquadScreenTabs(DiamondDynasty):
     def setUp(self):
         super().setUp()

@@ -8,7 +8,9 @@ Flow (server_msgs.py, checked against the game's code):
 import server_msgs as sm
 from core import handles, log
 
-ACCOUNT = sm.AccountSession(account_id=0x0123456789ABCDEF, username='OfflinePlayer',
+# The account's id is also the id of its Diamond Dynasty club (dd.TEAM_ID). The title compares the two (main+0xabd0b0 on
+# 1.0.20): with different ids the menus of a Mini Season draw the CPU club's logo for the player's own club.
+ACCOUNT = sm.AccountSession(account_id=10001, username='OfflinePlayer',
                             expires='2037-12-31T00:00:00', guid=b'\x22' * 16)
 TOKEN = sm.Token(expires='2037-12-31T00:00:00', guid=b'\x11' * 16)
 PLUGIN_ID = b'\x33' * 16

@@ -39,7 +39,7 @@ CARD_ANIMATIONS = False
 # themselves, so they go out with use_online_db (game_fields). dd-settings.json "player_equipment": false turns it
 # off (ddbridge). (D_PLAYER_ACC's accessories text is read only for league players, main+0x8e1298, not here.)
 PLAYER_EQUIPMENT = [False]
-LOCAL_ACCOUNT_ID = 0x0123456789abcdef
+LOCAL_ACCOUNT_ID = TEAM_ID     # login.ACCOUNT's id; the title knows the player's own club by it
 CPU_PROGRAM_ID = 26001
 CPU_GAME_XP = 50
 CPU_MISSION_XP = 50
