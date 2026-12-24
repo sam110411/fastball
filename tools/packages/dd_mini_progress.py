@@ -4,12 +4,12 @@ import re
 from collections import Counter
 
 import dd_programs as programs
-from dd_mini_catalog import CLASSIC_GOAL, SKILLS
+from dd_mini_catalog import SKILLS
 from dd_progression import mutable_inventory
 
 
 DIFFICULTY = re.compile(r'(?:^|\^n\^)Hitting Difficulty is ([^^\r\n]+)(?=\^n\^|$)')
-MILESTONES = frozenset(('qualify', 'final', 'champion'))
+MILESTONES = frozenset(('qualify', 'quarterfinal', 'semifinal', 'final', 'champion'))
 
 
 def skill_label(value):
@@ -40,6 +40,13 @@ def verified_counts(rows, stat):
     return sum(max(0, programs.appearance_units(row, stat)) for row in rows)
 
 
+def count_saves(row, lead):
+    # The report has no confirmed save field. A win in which this pitcher recorded an out without getting the
+    # decision counts when the final lead is three or less, or when he worked three innings.
+    outs = row.get('pitching_outs', 0)
+    return int(outs > 0 and not row.get('wins', 0) and (0 < lead <= 3 or lead > 0 and outs >= 9))
+
+
 def record_goals(dd, run, season, report, side, reached, skill):
     from dd import ids
 
@@ -49,30 +56,32 @@ def record_goals(dd, run, season, report, side, reached, skill):
     allowed = set(ids(run['squad']))
     appearances = {int(item): row for item, row in report.get('card_stats', {}).get(side, {}).items()
                    if int(item) in allowed and int(item) in dd.cards}
+    lead = totals[side]['runs'] - totals[other]['runs']
+    appearances = {item: dict(row, saves=count_saves(row, lead)) for item, row in appearances.items()}
     aggregate = dict(stats.get(side, {}), hits=totals[side]['hits'], runs=totals[side]['runs'],
                      strikeouts=stats.get(other, {}).get('batter_strikeouts', 0),
-                     wins=int(totals[side]['runs'] > totals[other]['runs']), games=1)
-    aggregate.update({f'wins:{level}': aggregate['wins'] for level in SKILLS[:SKILLS.index(skill) + 1]})
+                     wins=int(lead > 0))
     for stat in ('rbi', 'stolen_bases', 'on_base', 'pxp'):
         aggregate[stat] = verified_counts(appearances.values(), stat)
     units = run.setdefault('goal_units', {})
     for goal in season.goals:
         key = str(goal.id)
         current = units.get(key, 0)
-        if goal.stat in MILESTONES:
-            after = max(current, int(goal.stat in reached))
+        stat, _, level = goal.stat.partition(':')
+        if stat in MILESTONES:
+            after = max(current, int(stat in reached))
+        elif level and SKILLS.index(skill) < SKILLS.index(level):
+            after = current
         elif goal.selector:
             rows = (row for item, row in appearances.items() if eligible(dd, dd.cards[item], goal.selector))
-            after = current + verified_counts(rows, goal.stat)
+            after = current + verified_counts(rows, stat)
         else:
-            after = current + max(0, aggregate.get(goal.stat, 0))
+            after = current + max(0, aggregate.get(stat, 0))
         units[key] = after if goal.repeat == 'cycle' else min(after, goal.target * goal.scale)
     return aggregate
 
 
 def completions(run, goal):
-    if goal.id == CLASSIC_GOAL and 'goal_units' not in run and run.get('results'):
-        return 1
     claims = run.get('once_goals' if goal.repeat == 'once' else 'season_goals', {})
     return claims.get(str(goal.id), 0)
 

@@ -3,14 +3,13 @@
 from bisect import bisect_right
 from copy import deepcopy
 from dataclasses import dataclass
-from fractions import Fraction
 from math import lcm
 from secrets import choice, randbelow
 from uuid import uuid4
 
 import dd_shop_local as local_shop
 from card_import26 import RARITY_THRESHOLDS
-from dd_shop_local import CITY_CHOICE, PIT_CITY, TEX_CITY, TOPPS_BATS, TURKEY
+from dd_shop_local import CITY_CHOICE, HOLIDAY, PIT_CITY, TEX_CITY, TOPPS_BATS, TURKEY
 
 
 STARTING_STUBS = 5000
@@ -21,7 +20,7 @@ SHOW_PACK, DD_STARTER, EQUIPMENT, SILVER, GOLD, CHASE32, BATSKIN, AUDIO = range(
 NOW_LATER, BALLIN, HEADLINERS, LIVE88, LIVE90, CHASE_ANY = range(510020, 510026)
 REWIND, FINEST, ULTRA_FINEST = range(510026, 510029)
 BELTRAN_OFFER, LOMBARD_OFFER = 510030, 510031
-HOME_SHOP_OFFERS = (TURKEY, BELTRAN_OFFER, TOPPS_BATS, LOMBARD_OFFER)
+HOME_SHOP_OFFERS = (HOLIDAY, TURKEY, BELTRAN_OFFER, TOPPS_BATS, LOMBARD_OFFER)
 HOME_SHOP_PACKS_DESTINATION = 7
 CPU_GRADES = ('common', 'bronze', 'silver', 'gold', 'diamond')
 CPU_ODDS = {
@@ -34,7 +33,7 @@ CPU_ODDS = {
 }
 SHOW_ODDS = ((85, 40), (80, 10), (75, 3))
 SHOW_CHASE_DENOMINATOR, SHOW_WITT_DENOMINATOR, CHASE_RANDY_DENOMINATOR = 100, 20, 9
-SHOW_DESCRIPTION = ('Four player cards and one assorted item. Local bonus draws can yield Chase Pack 32 '
+SHOW_DESCRIPTION = ('Four player cards and one assorted item. Bonus draws can yield Chase Pack 32 '
                     'or the Topps Update Bobby Witt Jr. card.')
 # FRONTEND.LANG_EN prints this item field (hash 0xf1697e59) on the selected reward button.
 ITEM_LABEL_FIELD = 'item_label_aaadeb49z9__'
@@ -81,10 +80,10 @@ PACKS = {
     GOLD: Pack('Gold Topper', 'PACK_TOPPERS_GOLD', ((85, 25), (80, 1))),
     CHASE32: Pack('Chase Pack 32', 'CPACK_CHASE_ANY', ((90, 9), (85, 1))),
     BATSKIN: Pack('Batskin Choice Pack', 'CPACK_BATSKINS', ((85, 1),), local_shop.BATSKIN_CHOICES,
-                  description='Pick one of six Diamond bat skins from the local selection.'),
+                  description='Pick one of six Diamond bat skins from the selection.'),
     AUDIO: Pack('Audio Unlockables Choice', 'CPACK_AUDIO_UNLOCKABLES', ((85, 2), (80, 1)),
                 choice_rounds=(local_shop.AUDIO_CALLS, local_shop.AUDIO_SOUNDS),
-                description='Pick one local home run call or no-doubt call, then one local stadium sound.'),
+                description='Pick one home run call or no-doubt call, then one stadium sound.'),
     NOW_LATER: Pack('Now & Later The Show Pack', 'PACK_THESHOW_25_LATER', SHOW_ODDS),
     BALLIN: Pack("Ballin' Is A Habit Pack", 'PACK_BALLINHABIT', ((80, 1),)),
     HEADLINERS: Pack('Headliners', 'PACK_HEADLINERS_ANY', ((80, 1),)),
@@ -100,10 +99,13 @@ PACKS = {
                         reward_uuid='6cf0039d077f7a54b124292dd4938566'),
     TURKEY: Pack('Turkey Bundle', 'PACK_THANKYOU', reward_uuid=local_shop.TURNER_UUID,
                  contents=local_shop.TURKEY_ITEMS,
-                 description='99 OVR Milestone Trea Turner plus a local autumn bat skin, icon and banner.'),
+                 description='Contains Milestone Trea Turner (99 OVR) plus the Happy Thanksgiving! bat skin, icon and banner.'),
+    # Box picture: the recorded bundle box is not in the game files; the Thank You pack stands in.
+    HOLIDAY: Pack('Holiday Bundle', 'PACK_THANKYOU', reward_uuid=local_shop.ACUNA_UUID,
+                  contents=local_shop.HOLIDAY_ITEMS, description=local_shop.HOLIDAY_DESCRIPTION),
     TOPPS_BATS: Pack('2026 Topps Update Series Baseball Bat Skin Choice Pack', 'CPACK_BATSKINS',
                      choices=local_shop.TOPPS_CHOICES,
-                     description='Pick one of three local bat skins. No Sell.'),
+                     description='Pick one of three bat skins. No Sell.'),
     PIT_CITY: Pack('Pittsburgh Pirates 2026 Nike City Connect Pack', 'PACK_CITYCONNECT_PIT',
                    contents=local_shop.CITY_SETS['PIT'],
                    description='Pittsburgh uniform, bat skin, icon and banner.'),
@@ -116,13 +118,14 @@ PACKS = {
                                   'Choose from six teams each round. No Sell.'),
 }
 SHOP = {
+    HOLIDAY: Product(PACKS[HOLIDAY].name, 0, ((HOLIDAY, 1),), (), limit=1, no_sell=True),
     TURKEY: Product(PACKS[TURKEY].name, 0, ((TURKEY, 1),), (), limit=1, no_sell=True),
     BELTRAN_OFFER: Product('Free Carlos Beltran Pack', 0, ((BELTRAN_OFFER, 1),), (), limit=1),
     TOPPS_BATS: Product(PACKS[TOPPS_BATS].name, 0, ((TOPPS_BATS, 1),), (), limit=1, no_sell=True),
     520050: Product('50 The Show Packs Bundle', 75000, ((SHOW_PACK, 50), (CHASE32, 1)), PACKS[CHASE32].odds,
                     texture='BOX50_THESHOW_SHOP',
                     description='50 The Show Packs and one Chase Pack 32 with an 85+ OVR player. '
-                                'The local Chase draw can yield Spooky Randy Johnson.'),
+                                'The Chase draw can yield Spooky Randy Johnson.'),
     SHOW_PACK: Product(PACKS[SHOW_PACK].name, 1500, ((SHOW_PACK, 1),), SHOW_ODDS),
     520010: Product('10 The Show Packs Bundle', 15000, ((SHOW_PACK, 10), (SILVER, 1)), PACKS[SILVER].odds,
                     texture='BOX10_THESHOW_SHOP',
@@ -147,9 +150,9 @@ ITEMS = {
     541004: ('Victus Sponsorship', 3, 2, 'BATSKIN_VICTUSPENCIL', 0, 'Franchise'),
     541006: ('Victus Pencil Bat Skin', 2, 4, 'BATSKIN_VICTUSPENCIL', 0, 'DD'),
     541007: ('Victus Warhawk Bat Skin', 2, 4, 'BATSKIN_VICTUSWARHAWK', 0, 'DD'),
-    541008: ('Local Audio Unlockable 1', 7, 3, 'UNLOCKABLE_HOMERUN', 0, 'DD'),
-    541009: ('Local Audio Unlockable 2', 7, 3, 'UNLOCKABLE_NODOUBT', 0, 'DD'),
-    541010: ('Local Audio Unlockable 3', 7, 4, 'UNLOCKABLE_HOMERUN', 0, 'DD'),
+    541008: ('Audio Unlockable 1', 7, 3, 'UNLOCKABLE_HOMERUN', 0, 'DD'),
+    541009: ('Audio Unlockable 2', 7, 3, 'UNLOCKABLE_NODOUBT', 0, 'DD'),
+    541010: ('Audio Unlockable 3', 7, 4, 'UNLOCKABLE_HOMERUN', 0, 'DD'),
     541011: ('The Lot Banner', 7, 0, '', 0, 'DD'),
     541012: ('Happy Baseball Icon', 7, 0, '', 0, 'DD'),
     541013: ('Topps Bat Skin', 2, 4, 'BATSKIN_TOPPS', 0, 'DD'),
@@ -235,11 +238,13 @@ def wallet(state):
 
 
 def item_fields(dd, item):
-    if item in dd.cards:
-        card = dd.cards[item]
+    card = dd.cards.get(item)
+    if card is None and item in local_shop.LOCAL_EDITION_ITEMS:
+        card = dd.make_local_edition(local_shop.LOCAL_EDITION_ITEMS[item])
+    if card is not None:
         fields = card.fields()
         if card.imported is not None and card.art is None:
-            name = f'{card.first} {card.last}' if card.item == local_shop.LOCAL_TURNER_ITEM else fields['name']
+            name = f'{card.first} {card.last}' if card.item in local_shop.LOCAL_EDITION_ITEMS else fields['name']
             fields.update(dd.reward_art_fields(name, fields['series'],
                                                fields['team_short_name'], item))
         return fields
@@ -270,8 +275,8 @@ def pack_row(node, parent, identifier, definition, count=1):
     pack = PACKS[product]
     if product == DD_STARTER:
         description = 'DD Starter Pack. One Gold Live Series starting pitcher. No Sell.'
-    elif product == TURKEY and definition.get('card_item') == local_shop.LOCAL_TURNER_ITEM:
-        description = local_shop.LOCAL_TURKEY_DESCRIPTION
+    elif definition.get('card_item') in local_shop.LOCAL_EDITION_ITEMS:
+        description = local_shop.LOCAL_EDITION_ITEMS[definition['card_item']].description
     else:
         description = pack_description(pack) or odds_text(pack.odds)
     row = node(parent, 'item', id=identifier, item_id=identifier, type_id=6 if pack.is_choice else 4,
@@ -344,14 +349,15 @@ def list_packs(dd, node, response, state, params):
     if not rtts and has_legacy_pack(dd, state):
         legacy = node(items, 'item', id=LEGACY_STARTER, item_id=LEGACY_STARTER, type_id=4, quantity=1,
                       rarity_id=4, name='Starter Pack', texture_name='PACK_THESHOW', no_sell=1,
-                      description='One local Live Series player.', odds_valid=0, anim_index=0)
+                      description='One Live Series player.', odds_valid=0, anim_index=0)
         node(legacy, 'item_exclusives')
 
 
 def shop_reward_card(dd, pack):
     card = catalogue_card(dd, pack.reward_uuid)
-    if card is None and pack.reward_uuid == local_shop.TURNER_UUID:
-        card = dd.make_local_shop_card(local_shop.LOCAL_TURNER_ROSTER_ITEM, local_shop.LOCAL_TURNER)
+    edition = local_shop.LOCAL_EDITIONS.get(pack.reward_uuid)
+    if card is None and edition is not None:
+        card = dd.make_local_edition(edition)
     return card
 
 
@@ -387,8 +393,8 @@ def shelf(dd, node, response, state, params):
         if pack.reward_uuid and featured is None:
             continue
         description = product.description or pack_description(pack) or f'{pack.name}.'
-        if featured is not None and featured.item == local_shop.LOCAL_TURNER_ITEM:
-            description = local_shop.LOCAL_TURKEY_DESCRIPTION
+        if featured is not None and featured.item in local_shop.LOCAL_EDITION_ITEMS:
+            description = local_shop.LOCAL_EDITION_ITEMS[featured.item].description
         if product.odds:
             category = {BATSKIN: 'Equipment', AUDIO: 'Unlockable'}.get(identifier, 'OVR')
             description += f' Odds: {odds_text(product.odds, category)}.'

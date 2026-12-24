@@ -205,13 +205,16 @@ def load_card_art(records, identities, cache):
     if not records or not SETTINGS.get('card_art', True):
         return None
     try:
-        from card_art_runtime import ArtBundle, PACKAGES
+        from card_art_runtime import ArtBundle, PACKAGES, game_binding
         if not any(PACKAGES.glob('*.zip')):
             return None
-        active = {card.imported['uuid'] for card in DD.cards.values() if card.imported is not None}
+        names = {card.imported['uuid']: game_binding(card.first, card.last, item)
+                 for item, card in DD.cards.items() if card.imported is not None}
+        active = names.keys()
         art = ArtBundle.load(PACKAGES, app0=None, active=active, roster=DD.local_cards.values(),
                              identities=identities.values(), display_only={r['uuid'] for r in records} - active,
-                             port=10000, log=log, extra_textures=cosmetic_textures())
+                             port=10000, log=log, extra_textures=cosmetic_textures(),
+                             names=names)
         if not art.downloads:
             return None
         written = art.seed_cache(cache)
@@ -855,6 +858,8 @@ def extra_reply(name, params):
             stats = squad_stats(dd)
             roster = ET.SubElement(response, 'roster', attrs(stats))
             ET.SubElement(roster, 'stats', attrs(stats))
+            # The Build tab's Overall, Contact, Power, Defense, Speed and Pitching: [ARENA_PANELS.SQUAD_STATS.OVR] etc.
+            ET.SubElement(response, 'squad_stats', attrs(stats))
             for index, (card, pos) in enumerate(diamond_cards(dd)):
                 ET.SubElement(roster, 'position', attrs(dict(
                     card.fields(), new_position=pos, group='starters' if pos == 0 else 'lineup', order=index + 1,

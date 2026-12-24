@@ -73,6 +73,9 @@ class Binding:
         return f'as_{self.handle}_{self.id}'
 
 
+GAME_LETTERS = {'Á': 'A', 'Ñ': 'N', 'á': 'a', 'é': 'e', 'í': 'i', 'ñ': 'n', 'ó': 'o', 'ú': 'u'}
+
+
 def web_binding(uuid, *, live_portrait=False):
     if not UUID.fullmatch(uuid):
         raise ValueError(f'invalid card art UUID: {uuid}')
@@ -81,6 +84,19 @@ def web_binding(uuid, *, live_portrait=False):
     tag = hashlib.sha256(uuid.encode('ascii')).hexdigest()[:16]
     handle = ('lp26_' if live_portrait else 'l26_') + tag
     return Binding(handle, int(uuid[:8], 16) & 0x3fffffff or 1, 0 if live_portrait else 4)
+
+
+def game_text(text):
+    """A first or last name as the game's own panels put it in a picture name (main+0x8e3dc0, then main+0x153a1b0)."""
+    raw = text.encode('utf-8')[:15]
+    raw = bytes(byte for byte in raw if byte not in b" \\.,`-'").lower()
+    name = re.sub(rb'([\xc2\xc3])([\x80-\xbf])', lambda pair: bytes([(pair[1][0] & 3) << 6 | pair[2][0] & 63]), raw)
+    return ''.join(GAME_LETTERS.get(char, ' ') if ord(char) > 127 else char for char in name.decode('latin-1'))
+
+
+def game_binding(first, last, item):
+    """The picture name the panels in a game look for. The menus take any name the server sends, so they use it too."""
+    return Binding(f'{game_text(last)}_{game_text(first)}', item, 4)
 
 
 def texture_hash(name):
@@ -201,8 +217,8 @@ class MountedRewardArt:
         if len(parts) > 1:
             self.faces['_'.join(parts[-2:])].append((file, binding))
 
-    def binding(self, name, series, club):
-        key = name, series, club
+    def binding(self, name, series, club, *, exact=False):
+        key = name, series, club, exact
         if key not in self.checked:
             first, _, last = name.partition(' ')
             stem = re.sub(r'[^A-Z0-9_]', '', unicodedata.normalize('NFKD', f'{last}_{first}'.upper()))
@@ -217,6 +233,10 @@ class MountedRewardArt:
 
             self.checked[key] = None
             options = self.faces[stem] + self.faces.get(REWARD_ART_STEM_ALIASES.get(stem), [])
+            if exact:
+                # A roster portrait should only be replaced by its own series and club.
+                prefixes = tuple(f'{prefix}_{tag}_' for tag in club_tokens) if prefix else ()
+                options = [entry for entry in options if entry[1].handle.upper().startswith(prefixes)]
             for file, binding in sorted(options, key=order):
                 if binding.id is None:
                     if self.portraits.binding(binding.handle) is None:
@@ -343,6 +363,18 @@ class ArtBundle:
     extra_names: set = field(default_factory=set)
     mounted_rewards: MountedRewardArt | None = None
 
+    @staticmethod
+    def drop_old_names(cache, files, indexed, wanted):
+        """Forget the pictures cached under the names used before game_binding, or both sets would pass the limit."""
+        old = [name for name in indexed if name.startswith('as_l26_') and name not in wanted]
+        kept = {cache_filename(name) for name in indexed.keys() - set(old) | wanted.keys() if name.isascii()}
+        for name in old:
+            files.remove(indexed.pop(name))
+            key = cache_filename(name)
+            if key not in kept:
+                (cache / key).unlink(missing_ok=True)
+        return bool(old)
+
     def seed_cache(self, download):
         if not self.textures:
             return 0
@@ -361,14 +393,14 @@ class ArtBundle:
         textures = ET.fromstring(self.textures).findall('texture')
         # Leave any hash collisions for the title's normal downloader.
         wanted = {row.attrib['name']: cache_filename(row.attrib['name']) for row in textures}
+        cache.mkdir(parents=True, exist_ok=True)
+        changed_index = self.drop_old_names(cache, files, indexed, wanted)
         names = wanted.keys() | {name for name, row in indexed.items() if row.get('md5') and name.isascii()}
         keys = Counter(cache_filename(name) for name in names)
-        cache.mkdir(parents=True, exist_ok=True)
         existing = {path.name.upper() for path in cache.glob('CACHE_*')}
         if len(existing | {key for key in wanted.values() if keys[key] == 1}) > NATIVE_CACHE_SLOTS:
             raise ValueError('texture cache would exceed the native file limit')
         written = 0
-        changed_index = False
         for texture in textures:
             attrs = {key: texture.attrib[key] for key in ('name', 'id', 'md5')}
             name = attrs['name']
@@ -397,7 +429,7 @@ class ArtBundle:
 
     @classmethod
     def load(cls, root, *, app0=None, coverage=COVERAGE, active=None, roster=(), identities=(), display_only=(),
-             port=10443, log=print, extra_textures=()):
+             port=10443, log=print, extra_textures=(), names=None):
         portraits = MountedPortraits(app0) if app0 is not None else None
         rows = read_coverage(coverage)
         bindings = native_bindings(app0, rows, active, portraits) if portraits is not None else {}
@@ -417,14 +449,20 @@ class ArtBundle:
             if uuid in bindings or (active is not None and uuid not in active):
                 continue
             try:
-                binding = web_binding(uuid, live_portrait=live_portrait)
+                packed = binding = web_binding(uuid, live_portrait=live_portrait)
+                if names and not live_portrait:
+                    binding = names.get(uuid, packed)
+                    if texture_hash(binding.name) in hashes:
+                        binding = packed        # the menus still show it
                 key = texture_hash(binding.name)
                 if key in hashes:
                     raise ValueError('duplicate native texture hash')
                 if path.stat().st_size > MAX_ZIP:
                     raise ValueError('oversize texture archive')
                 data = path.read_bytes()
-                read_texture_webp(data, binding)
+                webp = read_texture_webp(data, packed)
+                if binding != packed:
+                    data = texture_archive(binding.name, webp)
             except (BadZipFile, OSError, RuntimeError, ValueError) as error:
                 log(f'card art skipped {path.name}: {error}')
                 continue

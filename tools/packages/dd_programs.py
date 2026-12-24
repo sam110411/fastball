@@ -9,6 +9,7 @@ from secrets import choice, randbelow, SystemRandom
 import unicodedata
 
 import dd_economy as economy
+from dd_shop_local import LOCAL_EDITIONS, LOCAL_EDITION_ITEMS, WBC_REWARDS
 from dd_progression import CURRENCY_AFFINITY, CURRENCY_STARS, TRACK_CURRENCY
 
 
@@ -78,7 +79,7 @@ class CardSpec:
         saved_spec = replace(self, name=self.legacy_name) if self.legacy_name else self
         identifier = local_id('card', repr(saved_spec))
         economy.REWARD_CARDS[identifier] = (
-            f'{self.name} [local stand-in]', self.series, self.rank or 99, '')
+            f'{self.name}', self.series, self.rank or 99, '')
         STANDIN_CARDS[identifier] = self
         return identifier
 
@@ -122,7 +123,12 @@ def resolve(dd, spec):
                       if ('COLLECTION' in card.imported.get('locations', ())) == spec.variant]
     elif spec.variant and not spec.catalogue_uuid:
         candidates = [card for card in candidates if 'COLLECTION' in card.imported.get('locations', ())]
-    return candidates[0].item if len(candidates) == 1 else spec.standin
+    if len(candidates) == 1:
+        return candidates[0].item
+    edition = LOCAL_EDITIONS.get(spec.catalogue_uuid)
+    if edition and dd.make_local_edition(edition) is not None:
+        return edition.item
+    return spec.standin
 
 
 def standin_fields(dd, spec):
@@ -137,6 +143,8 @@ def standin_fields(dd, spec):
     if exact is None:
         exact = next((row for row in records if row['series'] == spec.series
                       and (not spec.rank or row['ovr'] == spec.rank)), None)
+    if exact is None:
+        exact = WBC_REWARDS.get(spec.catalogue_uuid)
     club = spec.team or spec.recorded_club or KNOWN_REWARD_CLUBS.get((key, spec.series))
     if not club and exact and exact['team_short_name'] != 'FA':
         club = exact['team_short_name']
@@ -149,8 +157,13 @@ def standin_fields(dd, spec):
     donors = sorted((*cards, *roster), key=lambda c: (
         c.team != team, (c.imported or {}).get('series') != spec.series,
         c.art is None or c.art[2] != 0, abs(c.rank - (spec.rank or 99)), c.item))
-    display = next((dd.reward_art[row['uuid']] for row in ((exact,) if exact else ()) + tuple(records)
-                    if row['uuid'] in dd.reward_art), None)
+    display = None
+    if spec.series == WBC_SERIES and dd.mounted_reward_art:
+        art_club = exact['team_short_name'] if exact else club or 'FA'
+        display = dd.mounted_reward_art.binding(spec.name, spec.series, art_club, exact=True)
+    if display is None:
+        display = next((dd.reward_art[row['uuid']] for row in ((exact,) if exact else ()) + tuple(records)
+                        if row['uuid'] in dd.reward_art), None)
     art = (next((c.art for c in donors if c.art is not None), NATIVE_REWARD_ART.get(key))
            if display is None else (display.handle, display.id or spec.standin, display.border_style))
     first, _, last = spec.name.partition(' ')
@@ -172,6 +185,8 @@ def standin_fields(dd, spec):
     elif spec.series in REWARD_SERIES_IDS:
         fields['series_id'] = REWARD_SERIES_IDS[spec.series]
     if exact:
+        if spec.catalogue_uuid in WBC_REWARDS:
+            fields['uuid'] = exact['uuid']
         fields.update({name: exact[name] for name in RATINGS if name in exact})
         if str(exact.get('jersey_number', '')).isdecimal():
             fields['jersey_number'] = exact['jersey_number']
@@ -180,10 +195,10 @@ def standin_fields(dd, spec):
                 fields[hand] = ('R', 'L', 'S').index(exact[hand])
     if position := fields.get('display_position'):
         fields.update(position=0 if position in PITCH_POSITIONS else POSITIONS.index(position),
-                      role=PITCH_POSITIONS.index(position) if position in PITCH_POSITIONS else 7)
+                      role=PITCH_POSITIONS.index(position) if position in PITCH_POSITIONS else -1)
     if art is not None:
         fields.update(zip(('actionshot_handle', 'actionshot_id', 'border_style'), art))
-    if display is None and (art is None or art[2] == 0):
+    if display is None and (art is None or (art[2] == 0 and spec.series != WBC_SERIES)):
         fields.update(dd.reward_art_fields(spec.name, spec.series, club, spec.standin))
     return fields
 
@@ -196,9 +211,9 @@ def card(name, series, rank=0, team='', variant=False, *, recorded_club='', lega
     return Reward('card', spec)
 
 
-def item(name, kind=7, texture='', *, legacy_name='', **presentation):
+def item(name, kind=7, texture='', *, legacy_name='', title='', **presentation):
     identifier = local_id('item', legacy_name or name)
-    economy.ITEMS[identifier] = (name, kind, 4, texture, 0, 'DD')
+    economy.ITEMS[identifier] = (title or name, kind, 4, texture, 0, 'DD')
     if presentation:
         economy.ITEM_PRESENTATION[identifier] = presentation
     return Reward('item', identifier)
@@ -236,15 +251,18 @@ class PackRule:
     rare_rounds: tuple = ()
     random_offer: int = 0
     contents: tuple = ()
+    chase: Reward | None = None     # the featured card of a Chase Pack, one in 25
+    tiers: tuple = ()               # (one in, options), rarest first; the last one is certain
 
 
 PACK_RULES = {}
 
 
-def product(name, description, texture='PACK_THESHOW', **kwargs):
+def product(name, description, texture='PACK_THESHOW', *, title='', **kwargs):
+    """`title` is the displayed name of a pack whose saved number came from an earlier name."""
     identifier = local_id('pack', name)
     rule = PACK_RULES[identifier] = PackRule(description, **kwargs)
-    economy.PACKS[identifier] = economy.Pack(name, texture, choice_sizes=tuple(len(r[1]) for r in rule.rounds))
+    economy.PACKS[identifier] = economy.Pack(title or name, texture, choice_sizes=tuple(len(r[1]) for r in rule.rounds))
     return identifier
 
 
@@ -260,7 +278,14 @@ DELUXE_SERIES = ('Moonshot', 'Pipeline', 'New Threads', '2026 All-Star', 'Summer
                  'Mural', 'Cityscapes', 'Cityscapes', 'Spooky', 'New Threads', 'World Baseball Classic')
 DELUXE_STEMS = ('MOONSHOT', 'PIPELINE', 'DEADLINE', 'ASG2026', 'SUMMER', 'VINTAGE',
                 'MURAL', 'CITYSCAPES', 'JRD', 'BASKET', 'NEWTHREADS', 'WBC')
+
+
+def promo_title(size, name):
+    return f"{size} {'2026 All-Star' if name == 'All-Star Game' else name} Pack"
+
+
 DELUXE_OPTIONS = tuple(pack(product(f'{name} Deluxe Pack', 'Contains 1 Player', f'PACK_{stem}_DELUXE',
+                                    title=promo_title('Deluxe', name),
                                     series=series, band=(0, 99)))
                        for name, series, stem in zip(DELUXE_NAMES, DELUXE_SERIES, DELUXE_STEMS, strict=True))
 DELUXE = product('Deluxe Choice Pack', 'Choose 1 Deluxe Pack.', 'CPACK_RANDOM_DELUXE', rounds=((1, DELUXE_OPTIONS),))
@@ -268,14 +293,15 @@ RANDOM_DELUXE = product('Deluxe Pack', 'Contains a random Deluxe Pack.', 'PACK_R
 PREMIER_ART = {name: f'PACK_{stem}_PREMIER' for name, stem in zip(DELUXE_NAMES, DELUXE_STEMS, strict=True)}
 PREMIER_ART.update({'Chocolate Bunny': 'CPACK_CHOCOLATE_BUNNY', 'Chocolate Eggs': 'CPACK_CHOCOLATE_EGGS'})
 PREMIER_OPTIONS = tuple(pack(product(f'{name} Premier Pack', 'Contains 3 Players', PREMIER_ART[name],
+                                     title=promo_title('Premier', name),
                                      count=3, band=(0, 99),
                                      series=dict(zip(DELUXE_NAMES, DELUXE_SERIES)).get(name, 'Egg Hunt')))
                         for name in (*DELUXE_NAMES[:9], 'Chocolate Bunny', 'Chocolate Eggs', *DELUXE_NAMES[10:]))
 PREMIER = product('Premier Choice Pack', 'Choose 1 Premier Pack.', 'CPACK_RANDOM_PREMIER', rounds=((1, PREMIER_OPTIONS),))
 PREMIER_RANDOM = product('Premier Pack', 'Contains 3 Players', 'PACK_RANDOM_PREMIER', count=3, band=(75, 99))
-WBC_PACK = product('World Baseball Classic Pack', 'Local World Baseball Classic player draw.',
+WBC_PACK = product('World Baseball Classic Pack', 'Contains 1 World Baseball Classic player.',
                    'PACK_WBC_DELUXE', series='World Baseball Classic', band=(0, 99))
-TOPPS_INSERT = product('Special Insert Pack', 'Local Topps Update Special Insert draw.',
+TOPPS_INSERT = product('Special Insert Pack', 'Contains 1 Topps Update Special Insert player.',
                        series='2026 Topps Update Series Baseball', band=(0, 99))
 WBC_UNIFORM_KITS = (
     ('Australia', 'AUS', 205, 1054), ('Brasil', 'BRZ', 206, 1056), ('Canada', 'CAN', 210, 1064),
@@ -380,6 +406,7 @@ HEADLINER_CHOICE = product('Headliners Choice Pack', 'Choose 1 Diamond or better
 
 # These existing XP Path products use the same nested pack selections.
 ULTRA_OPTIONS = tuple(pack(product(f'{name} Ultra Pack', 'Contains 5 Players', f'PACK_{stem}_ULTRA',
+                                  title=promo_title('Ultra', name),
                                   count=5, band=(0, 99), series=series))
                       for name, series, stem in zip(DELUXE_NAMES, DELUXE_SERIES, DELUXE_STEMS, strict=True)
                       if name != 'Candy Basket')
@@ -468,6 +495,12 @@ WBC_NAMES = ('Duque Hebbert', 'Druw Jones', 'Spencer Horwitz', 'Ezequiel Tovar',
 WBC_CARDS = tuple(card(name, WBC_SERIES, rank) for rank, name in enumerate(WBC_NAMES, 80))
 
 
+def wbc_card(name, rank):
+    record = next(row for row in WBC_REWARDS.values()
+                  if row['ovr'] == rank and normalized(row['name']) == normalized(name))
+    return card(name, WBC_SERIES, rank, position=record['display_position'], catalogue_uuid=record['uuid'])
+
+
 def wbc_bat(country):
     texture = 'BATSKIN_WBC_' + country.replace(' ', '').upper()
     return item(f'WBC {country} Bat', 2, texture, slot_type_id=0)
@@ -510,7 +543,7 @@ WBC_TASKS = (
             'Pool D PXP Missions', 'pxp', repeatable=True, selector=('unread',),
             provenance='recorded; eligible player list unread'),
     linked('showdown', 'Defeat the Showdown Final Boss', 1, 10, 'Showdown',
-           'Face off against WBC series pitchers, including Final Boss Abner Uribe.'),
+           'Face off against WBC series pitchers, including Final Boss Abner Uribe.', 29860),
 )
 
 FINEST = '2026 Finest'
@@ -955,6 +988,13 @@ def grant(dd, state, reward, count=1, *, no_sell=None):
         advance(state, reward.value)
     else:
         identifier = resolve(dd, reward.value) if reward.kind == 'card' else reward.value
+        if dd is not None and identifier in LOCAL_EDITION_ITEMS and identifier not in dd.cards:
+            # Add only granted editions to this account. Previews must not expand pack pools.
+            local = dd.make_local_edition(LOCAL_EDITION_ITEMS[identifier])
+            if local is None:
+                raise economy.DDRequestError('Missing roster identity for this local reward.')
+            dd.cards = dd.cards | {identifier: local}
+            dd.__dict__.pop('_dd_program_card_index', None)
         quantity = economy.give_item(state, identifier, no_sell=no_sell)
         return identifier, quantity + int(dd is not None and identifier in dd.base_owned(state))
     return 0, 0
@@ -1190,6 +1230,8 @@ def drawn_options(dd, rule):
         return rule.contents
     if rule.draws:
         return [choice(rule.draws)]
+    if rule.chase and randbelow(25) == 0:
+        return [rule.chase]
     low, high = rule.band
     cards = [card for card in dd.cards.values() if card.imported and low <= card.rank <= high
              and (not rule.series or card.imported['series'] == rule.series)
@@ -1247,6 +1289,8 @@ def pack_route(dd, node, response, route, params):
             else:
                 limit = len(rule.rare_rounds[0][1])
                 rounds = tuple((picks, choices[limit:]) for picks, choices in rounds)
+        if rule.tiers:
+            rounds = ((1, next(options for odds, options in rule.tiers if randbelow(odds) == 0)),)
         if rule.random_offer:
             rounds = tuple((picks, tuple(SystemRandom().sample(options, rule.random_offer))) for picks, options in rounds)
         receipt = receipts[identifier] = dict(product=product_id, selected=[],
@@ -1561,7 +1605,7 @@ def moment_info(dd, node, parent, moment, actor):
 
     option = json.loads(options(moment.team_id, situation_id=moment.situation_id))
     game = option['OptionsList'][0]
-    skill = '2' if task.difficulty == 'All-Star' else '1'
+    skill = '6' if task.difficulty == 'All-Star' else '5'
     game['GameplaySetupData'].update(HittingDifficulty=skill, PitchingDifficulty=skill,
                                      Stadium=str(task.stadium if task.stadium is not None else opponent),
                                      NumInnings=task.innings or 9)

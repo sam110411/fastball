@@ -29,9 +29,10 @@ def criteria(field):
     ]))
 
 
+# HittingDifficulty and PitchingDifficulty: 4 Rookie, 5 Veteran, 6 All-Star, 7 Hall of Fame, 8 Legend, 9 G.O.A.T.
 def options(team_id, *, team_type='custom_team', situation_id=SITUATION_ID):
-    gameplay = dict(Balks='Off', Ejections='Off', GuessPitch='Off', HittingDifficulty='0',
-                    PitchingDifficulty='0', Injuries='Off', NumInnings=9, PresMode='Fast Play',
+    gameplay = dict(Balks='Off', Ejections='Off', GuessPitch='Off', HittingDifficulty='4',
+                    PitchingDifficulty='4', Injuries='Off', NumInnings=9, PresMode='Fast Play',
                     QuickCounts='Off', Stadium=str(OPPONENT), Time='1100', UmpireClosePlays='On',
                     UmpiringAccuracy='Perfect', Weather='0', BlackAndWhiteMode=False,
                     VideoName='', StrikeZone='On', HotZones='Off')
@@ -125,7 +126,7 @@ def reply(dd, response, route, params, node, team_id):
     elif method == 'view_groups':
         groups = node(response, 'SinglesMissionGroups')
         if contains(params, 'group_ids', GROUP_ID):
-            node(groups, 'Group', id=GROUP_ID, name='Local Moments', Description=DESCRIPTION,
+            node(groups, 'Group', id=GROUP_ID, name='Moments', Description=DESCRIPTION,
                  textureLarge=TEXTURE, textureSmall=TEXTURE, order=0, unlockCriteriaInitialState=AVAILABLE,
                  unlockCriteriaType=0, unlockCriteriaDesc='', unlockCriteriaDetail='{}',
                  TimeText='', EndDate=0)

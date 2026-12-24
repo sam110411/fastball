@@ -53,7 +53,7 @@ def board(node, response, run, team_id):
          difficulty=0, difficulty_name='Rookie')
     teams = node(root, 'teams')
     for owner in range(31):
-        node(teams, 'team', team_id=team_id if owner == MINE else owner)
+        node(teams, 'team', team_id=team_id if owner == MINE else owner, jersey_team_id=-1)
     notices = node(root, 'completed_goals')
     if run.get('reward_notice'):
         goal(node, notices, True)
@@ -192,9 +192,6 @@ def reply(dd, response, route, params, node, team_id):
     elif method == 'view_challenges':
         auto_load = selected if selected == field.FIELD_MAP or selected in local.BOARDS else -1
         challenges = node(response, 'challenges', auto_load=auto_load)
-        row = node(challenges, 'challenge', id=MAP_ID, name=NAME, preview_texture='CONQUEST_BATTERUPONE',
-                   description='Play one local game on a small map.', requires_szn=0, timed=0, time_text='')
-        goal(node, node(row, 'goals', num_complete=int(run['claimed'])), run['claimed'])
         field.challenge(dd, node, challenges, dd.state.get('conquest_field') or field.fresh())
         local.challenges(dd, node, challenges, selected, 'challenge_id' in params)
         if selected == field.FIELD_MAP and (field_run := dd.state.get('conquest_field')) and field_run['notices']:
@@ -244,7 +241,7 @@ def reply(dd, response, route, params, node, team_id):
         if not run['pending']:
             run['pending'] = dict(source=start, target=target, revision=run['revision'])
             save(dd, run)
-        challenge = node(response, 'challenge', bar_pos=4, cq________a_6cvl='Local matchup')
+        challenge = node(response, 'challenge', bar_pos=4, cq________a_6cvl='Matchup')
         for name in ('Rookie', 'Veteran', 'All-Star', 'Hall of Fame', 'Legend'):
             node(challenge, 'skill_level', name=name, locked=int(name != 'Rookie'))
     elif method == 'fight':

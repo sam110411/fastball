@@ -307,8 +307,8 @@ AFFINITY = tuple(
 
 
 CATEGORIES = (
-    ('Themed Programs', 'Local drills and matchups grouped by baseball theme.', THEMED),
+    ('Themed Programs', 'Moments grouped by theme.', THEMED),
     ('Spotlight Programs', 'A season of short batting and pitching drills, filed by monthly drop.', SPOTLIGHT),
-    ('Player Programs', 'A series of local challenges with each featured player or a club loan.', PLAYERS),
+    ('Player Programs', 'Moments with each featured player.', PLAYERS),
     ('Team Affinity', 'Batter and pitcher drills for each major-league division.', AFFINITY),
 )

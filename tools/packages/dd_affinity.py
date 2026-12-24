@@ -189,7 +189,7 @@ def track(index):
             programs.uniform(f'{name} Home Uniform', f'UNI_{uniform_club}-HOME', index, HOME_KITS[index]),
             programs.uniform(f'{name} Road Uniform', f'UNI_{uniform_club}-AWAY', index, HOME_KITS[index] + 5),
         )
-    uniforms = programs.product(f'{name} Uniforms Choice', 'Choose 1 uniform item (local pick count).',
+    uniforms = programs.product(f'{name} Uniforms Choice', 'Choose 1 uniform item.',
                                 uniform_art, rounds=((1, options),))
     featured_hitter = card(club.hitter, 'Jolt', 99, club.abbreviation)
     featured_pitcher = card(club.pitcher, 'Jolt', 99, club.abbreviation)
@@ -241,7 +241,7 @@ def track(index):
         'maddux-pxp' if atlanta else 'captain', f'(PXP) w/ Diamond {jolt.name.split()[-1]}', 500, 15000,
         'Missions', 'pxp', description=f'Tally 500 Parallel XP with Jolt {jolt.name}.',
         selector=('exact', (jolt,)), provenance=INFERRED if toronto else source))
-    subtitle = f'Earn {name} rewards!' if toronto or atlanta else f'Earn {name} rewards! (Local template)'
+    subtitle = f'Earn {name} rewards!' if toronto or atlanta else f'Earn {name} rewards!'
     return programs.Program(
         TRACK_BASE + index, f'affinity-{index}', label, tuple(zip(TRACK_THRESHOLDS, rewards)),
         (*track_moments(index, source), *missions), CLUB_GROUP + index, subtitle, source, club=index,
@@ -254,7 +254,7 @@ def track(index):
 
 def show_bundle(count):
     texture = 'BOX_MINISEASONS_BUNDLE' if count == 20 else f'BOX_MINISEASONS_BUNDLE_{count}'
-    product = programs.product(f'{count} The Show Packs', f'Contains {count} The Show Packs (local bundle).',
+    product = programs.product(f'{count} The Show Packs', f'Contains {count} The Show Packs.',
                                texture, contents=(SELLABLE_SHOW,) * count)
     return replace(programs.pack(product), no_sell=False)
 
@@ -301,7 +301,7 @@ def fan(index):
         programs.mission(
             f'record-{key}', f'{label} w/ {name}', target, 10000, 'Stat Missions', stat,
             description=f'Tally {target:,} {noun} with {name} players' + (
-                detail if recorded else '. Local target.'),
+                detail if recorded else '.'),
             selector=('club', index), provenance=provenance,
         ) for key, label, target, stat, noun, detail in (
             ('season-hits', 'Season Standouts Hits', 237, 'hits', 'hits', '.'),
@@ -319,7 +319,7 @@ def fan(index):
                                           f"progress and prove you're the {name} #1 Fan!"),
                             ('Stat Missions', f'Match {name} records to earn program progress and prove '
                                               f"you're the {name} #1 Fan!" if recorded else
-                                              f'Complete local stat targets with {name} players.')),
+                                              f'Complete stat targets with {name} players.')),
         local_levels=(4, 6, 10) if recorded else (),
     )
 

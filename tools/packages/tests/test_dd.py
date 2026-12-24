@@ -278,6 +278,12 @@ class SwitchHome(DiamondDynasty):
         self.make_team()
         self.assertTrue(self.call('arena_team.view', squad_type=0).find('arena_team').get('ovr'))
 
+    def test_build_tab_gets_the_squad_ratings(self):
+        self.make_team()
+        stats = self.call('arena_home.panels').find('squad_stats')
+        self.assertEqual(set(stats.attrib), {'ovr', 'con', 'pwr', 'def', 'spd', 'pit'})
+        self.assertTrue(all(int(value) > 0 for value in stats.attrib.values()), stats.attrib)
+
 
 @unittest.skipUnless(STATS and (STATS / 'PLAYERS_LIVE.BIN').is_file(), 'DD_TEST_STATS: no roster files')
 class SquadBuilds(DiamondDynasty):
@@ -341,21 +347,37 @@ class SquadFilters(DiamondDynasty):
         if any(card.imported is not None for card in ddbridge.DD.cards.values()):   # team names come from the card list
             self.assertIn('Mariners', teams)
 
-    def test_filters_narrow_the_cards_and_are_remembered(self):
-        everyone = int(self.call('arena_squad.filter_inventory', filt_pos=8, page=0).find('page_stats').get('total'))
+    def total(self, **params):
+        return int(self.call('arena_squad.filter_inventory', filt_pos=8, **params).find('page_stats').get('total'))
+
+    def test_hitters_are_compared_as_hitters(self):
+        for position, roles in ((8, {'-1'}), (1, {'-1'}), (0, {'0', '1'})):
+            cards = self.call('arena_squad.filter_inventory', filt_pos=position, page=0).findall('arena_cards/arena_card')
+            self.assertTrue(cards)
+            self.assertLessEqual({card.get('role') for card in cards}, roles)
+        lineup = self.call('arena_squad.view_lineup').findall('arena_lineups/lineup/position')
+        self.assertEqual({card.get('role') for card in lineup}, {'-1'})
+
+    def test_only_ticked_filters_narrow_the_cards(self):
+        everyone = self.total(page=0)
         reply = self.call('arena_squad.filter_inventory', filt_pos=8, page=0, filter_rarity='Diamond',
                           filter_bats='L')
         some = int(reply.find('page_stats').get('total'))
         self.assertTrue(0 < some < everyone, (some, everyone))
         for card in reply.find('arena_cards').findall('arena_card'):
             self.assertEqual(card.get('rarity_id'), '4')
-        again = int(self.call('arena_squad.filter_inventory', filt_pos=8, page=0).find('page_stats').get('total'))
-        self.assertEqual(again, some)
-        panel = self.call('arena_squad.get_filter').find('player_filters').findall('search_filter')
-        self.assertEqual(panel[0].get('default_value'), 'Diamond')
-        self.call('arena_squad.filter_inventory', filt_pos=8, filter_rarity='All Rarities', filter_bats='Any')
-        self.assertEqual(int(self.call('arena_squad.filter_inventory', filt_pos=8).find('page_stats').get('total')),
-                         everyone)
+        # The game leaves an unticked filter out of the request.
+        self.assertTrue(some <= self.total(page=0, filter_rarity='Diamond') < everyone)
+        self.assertEqual(self.total(page=0), everyone)
+        self.assertEqual(self.total(page=0, filter_rarity='All Rarities'), everyone)
+
+    def test_the_panel_opens_with_the_last_values(self):
+        self.total(page=0, filter_rarity='Diamond', filter_bats='L')
+        self.total(page=0)
+        rows = self.call('arena_squad.get_filter').find('player_filters').findall('search_filter')
+        self.assertEqual({row.get('name'): row.get('default_value') for row in rows},
+                         {'filter_rarity': 'Diamond', 'filter_team': 'All Teams', 'filter_bats': 'L',
+                          'filter_throws': 'Any', 'filter_min_ovr': 'Any'})
 
 
 class CardAnimations(unittest.TestCase):
@@ -634,3 +656,452 @@ class CardSeries(unittest.TestCase):
         for name, series in (('All', self.SERIES), ('Live', {'Milestone': 10022}), ('X', {'Live': 1337})):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 imp.display_series(name, series)
+
+
+class ProgramGoals(unittest.TestCase):
+    def test_draft_goals_also_count_pipeline_cards(self):
+        """No 2026 Draft player is on the Switch roster, and Home Run Derby needs every one of its 50 points."""
+        from types import SimpleNamespace
+        import dd_programs as programs
+        derby = programs.PROGRAMS[programs.HOME_RUN_DERBY]
+        self.assertEqual(sum(task.points for task in derby.tasks), derby.levels[-1][0])
+        goals = [task for number in (programs.HOME_RUN_DERBY, programs.ALL_STAR_GAME)
+                 for task in programs.PROGRAMS[number].tasks if 'Pipeline' in task.name]
+        self.assertEqual(len(goals), 2)
+        for goal in goals:
+            for series, counts in (('Pipeline', True), ('2026 Draft', True), ('Live', False)):
+                with self.subTest(goal=goal.name, series=series):
+                    card = SimpleNamespace(imported={'series': series})
+                    self.assertEqual(programs.matches(None, card, goal.selector), counts)
+
+
+class December(DiamondDynasty):
+    """show26-pc 0.1.17 and 0.1.18: the World Baseball Classic Mini Season, the Holiday Bundle and the lineup picker."""
+
+    def test_world_baseball_classic_season(self):
+        import dd_mini
+        self.make_team()
+        season = dd_mini.SEASONS[34800]
+        text = ET.tostring(self.call('arena_mini_season.view_challenges'), encoding='unicode')
+        for cover in ('MOM_PRO_WBC_BKG', 'MINISEASONS_SPOOKY', 'MINISEASONS_POSTSEASON'):
+            self.assertIn(f'texture="{cover}"', text)
+        run = {'results': [dict(winner=0, loser=1)] * len(dd_mini.DAYS)}
+        order = list(range(8))                      # the user's club (slot 0) is the first seed
+        for phase, rival in (('quarterfinal', 7), ('semifinal', 3), ('final', 1)):
+            shown, matchup, _ = dd_mini.postseason(run, order, season)
+            self.assertEqual((shown, set(matchup)), (phase, {0, rival}))
+            run['results'] = run['results'] + [dict(winner=0, loser=rival)] * 2
+        self.assertEqual(dd_mini.postseason(run, order, season)[0], 'champion')
+
+    def test_holiday_bundle_is_free_once(self):
+        import dd_economy
+        self.make_team()
+        offer = next(row for row in self.call('show_shop_product.view').iter('product')
+                     if row.get('name') == 'Holiday Bundle')
+        self.assertEqual((offer.get('cost'), offer.get('purchase_limit')), ('0', '1'))
+        self.call('show_shop_product.buy', product_id=dd_economy.HOLIDAY, quantity=1)
+        self.assertIn(dd_economy.HOLIDAY, [pack['product'] for pack in ddbridge.DD.state['packs'].values()])
+
+    def test_lineup_picker_pages_through_every_owned_card(self):
+        self.make_team()
+        dd_ = ddbridge.DD
+        extra = [item for item, card in dd_.cards.items() if card.position == 8][:20]
+        dd_.save(dict(dd_.state, owned_items={**dd_.state.get('owned_items', {}), **{str(i): 1 for i in extra}}))
+        first = self.call('arena_squad.filter_inventory', filt_pos=8, page=0)
+        seen = []
+        for page in range(4):
+            cards = self.call('arena_squad.filter_inventory', filt_pos=8, page=page).findall('arena_cards/arena_card')
+            self.assertLessEqual(len(cards), 7)
+            seen += [card.get('item_id') for card in cards]
+        self.assertGreater(len(set(seen)), 14, first.find('page_stats').attrib)
+
+
+class SdsTitles(unittest.TestCase):
+    """The seasons, maps and items carry the game's own titles."""
+
+    def test_mini_seasons_are_the_sixteen_of_the_game(self):
+        import dd_mini
+        self.assertEqual([season.name for season in dd_mini.SEASONS.values()], [
+            'Classic Mode', '2026 Finest', 'Spooky', 'Postseason', 'Moonshot', 'Pipeline', 'Trade Deadline',
+            'Hall of Fame', '2026 All-Star Game', 'Gauntlet', 'Summer', 'Vintage', 'Mural', 'Cityscapes',
+            'New Threads', 'World Baseball Classic'])
+        self.assertEqual(dd_mini.active_id({'mini_active': 34750}), 1)      # the season that was taken out
+
+    def test_nothing_is_called_local(self):
+        import dd_conquest_catalog
+        import dd_economy
+        import dd_programs
+        import dd_quest
+        names = [board.name for board in dd_conquest_catalog.BOARDS.values()]
+        self.assertEqual(len(names), len(set(names)))
+        names += [quest.name for quest in dd_quest.QUESTS.values()]
+        names += [row[0] for row in (*dd_economy.ITEMS.values(), *dd_economy.REWARD_CARDS.values())]
+        names += [text for pack in dd_economy.PACKS.values() for text in (pack.name, pack.description)]
+        names += [program.name for program in dd_programs.PROGRAMS.values()]
+        self.assertEqual([name for name in names if 'local' in name.lower()], [])
+
+
+# The live game's totals for each season: missions, Stubs, XP, prize cards, The Show Packs (bundles opened) and
+# Ballin' packs, from showzone.gg/mini-seasons. The Mural mission count is not shown there.
+SDS_SEASONS = {
+    'Classic Mode': (19, 3500, 20000, 0, 53, 5), '2026 Finest': (19, 1750, 20000, 0, 20, 9),
+    'Spooky': (22, 1750, 30000, 4, 60, 14), 'Postseason': (17, 1750, 30000, 0, 30, 12),
+    'Moonshot': (21, 1750, 30000, 0, 26, 12), 'Pipeline': (21, 1750, 30000, 0, 21, 3),
+    'Trade Deadline': (17, 1750, 30000, 0, 21, 2), 'Hall of Fame': (18, 1750, 15000, 0, 31, 3),
+    '2026 All-Star Game': (19, 1750, 30000, 0, 42, 7), 'Gauntlet': (24, 1750, 15000, 1, 34, 6),
+    'Summer': (22, 1750, 15000, 4, 29, 3), 'Vintage': (21, 1750, 15000, 4, 17, 5),
+    'Mural': (22, 1750, 15000, 4, 32, 8), 'Cityscapes': (19, 1750, 15000, 4, 17, 3),
+    'New Threads': (19, 2250, 25000, 3, 12, 7), 'World Baseball Classic': (14, 1000, 15000, 4, 34, 3),
+}
+
+
+class SdsMiniSeasons(unittest.TestCase):
+    def test_rewards_add_up_to_the_live_seasons(self):
+        import dd_economy
+        import dd_mini
+        import dd_programs
+
+        def shows(reward):
+            if reward.kind != 'pack':
+                return 0
+            rule = dd_programs.PACK_RULES.get(reward.value)
+            return sum(map(shows, rule.contents)) if rule and rule.contents else int(reward.value == dd_economy.SHOW_PACK)
+
+        for season in dd_mini.SEASONS.values():
+            rewards = [reward for goal in season.goals for reward in goal.rewards]
+            total = lambda kind: sum(reward.value for reward in rewards if reward.kind == kind)
+            with self.subTest(season=season.name):
+                self.assertEqual((len(season.goals), total('stubs'), total('xp'),
+                                  sum(reward.kind == 'card' for reward in rewards), sum(map(shows, rewards)),
+                                  sum(reward.value == dd_economy.BALLIN for reward in rewards)), SDS_SEASONS[season.name])
+        numbers = [goal.id for season in dd_mini.SEASONS.values() for goal in season.goals]
+        self.assertEqual(len(numbers), len(set(numbers)))
+
+
+class MiniSeasonRules(DiamondDynasty):
+    def test_seven_game_season(self):
+        import dd_mini
+        self.make_team()
+        answer = self.call('arena_mini_season.enter', run_id=34100, start_new=1, game_length=3, season_length=7)
+        self.assertEqual(answer.find('mini_season').get('season_length'), '7')
+        run = dd_mini.get_run(ddbridge.DD.state, 34100)
+        run['results'] = [dict(winner=0, loser=dd_mini.DAYS[day][0][1] or dd_mini.DAYS[day][0][0]) for day in range(7)]
+        season = dd_mini.SEASONS[34100]
+        self.assertEqual(dd_mini.postseason(run, dd_mini.rankings(run, season)[1], season)[0], 'semifinal')
+
+    def test_saves_and_difficulty(self):
+        import dd_mini
+        import dd_mini_progress as progress
+        from types import SimpleNamespace as Row
+        dd_ = Row(cards={7: Row(item=7)})
+        squad = dict(lineup=[], bench=[], starters=[], relief=[7])
+        goals = [dd_mini.SEASONS[1].goals[0]] * 3
+        from dataclasses import replace
+        goals = [replace(goals[0], id=1, stat='saves', target=2, repeat='once', selector=('items', (7,)), scale=1),
+                 replace(goals[0], id=2, stat='wins:All-Star', target=9, repeat='once', selector=None, scale=1),
+                 replace(goals[0], id=3, stat='wins:Legend', target=9, repeat='once', selector=None, scale=1)]
+        run = dict(squad=squad)
+
+        def play(own, rival, **line):
+            report = dict(totals=dict(home=dict(hits=0, runs=own), away=dict(hits=0, runs=rival)),
+                          card_stats=dict(home={7: dict(pitching_outs=3, wins=0, **line)}))
+            progress.record_goals(dd_, run, Row(goals=goals), report, 'home', frozenset(), 'Hall of Fame')
+
+        play(5, 3)                                      # a save
+        play(9, 3)                                      # too big a lead
+        play(2, 3)                                      # a loss
+        self.assertEqual(run['goal_units'], {'1': 1, '2': 2, '3': 0})
+
+    def test_choice_tiers_and_chase(self):
+        from unittest import mock
+
+        import dd_mini_catalog as catalog
+        import dd_programs as programs
+        rule = programs.PACK_RULES[catalog.CHASE_29.value]
+        with mock.patch.object(programs, 'randbelow', return_value=0):
+            self.assertEqual(programs.drawn_options(ddbridge.DD, rule), [rule.chase])
+        with mock.patch.object(programs, 'randbelow', return_value=1):
+            self.assertNotEqual(programs.drawn_options(ddbridge.DD, rule), [rule.chase])
+
+
+class Faces(DiamondDynasty):
+    def test_game_is_told_which_faces_are_built_from_sliders(self):
+        self.make_team()
+        cards = ddbridge.DD.cards
+        built = {card.item: struct.unpack_from('<I', card.profile, 201)[0] & 4 for card in cards.values()}
+        self.assertEqual({bool(value) for value in built.values()}, {True, False})
+        for item, value in built.items():
+            self.assertEqual(int(cards[item].game_fields()['player_flags']) & 6, value | 2)
+
+
+class Difficulty(DiamondDynasty):
+    def test_numbers_are_the_games(self):
+        """4 is Rookie, 6 All-Star, 7 Hall of Fame. The game shows 0 to 3 as easier levels (2 is Amateur)."""
+        import json
+        import dd_moments
+        import dd_showdown_catalog as catalog
+        self.make_team()
+        raid = next(raid for raid in catalog.RAIDS if raid.name == 'Aaron Nola')
+        self.call('raids.create_team', raid_id=raid.id)
+        moments = ','.join(str(raid.moment(index)) for index in range(2))
+        missions = list(self.call('singles_mission.view_missions_by_ids', moment_ids=moments).iter('SinglesMission'))
+        self.assertEqual([json.loads(mission.get('WinningCriteriaDetail'))['outs_remaining'] for mission in missions],
+                         [27, 27])                                      # the Final Showdown panel
+        sent = [json.loads(mission.get('PerGameOptions'))['OptionsList'][0]['GameplaySetupData'] for mission in missions]
+        self.assertEqual([(entry['HittingDifficulty'], entry['PitchingDifficulty']) for entry in sent],
+                         [('6', '6'), ('7', '7')])
+        self.assertLessEqual({battle.skill for raid in catalog.RAIDS for battle in raid.battles}, set(range(4, 10)))
+        base = json.loads(dd_moments.options(1))['OptionsList'][0]['GameplaySetupData']
+        self.assertEqual(base['HittingDifficulty'], '4')
+
+
+class Gear(DiamondDynasty):
+    def test_a_custom_card_can_bring_its_own(self):
+        from dataclasses import replace
+        import dd
+        card = next(card for card in ddbridge.DD.cards.values() if card.position > 0)
+        row = bytes(range(86))
+        self.assertEqual(replace(card, player_id=32002, imported={}).gear(), dd.DEFAULT_ACCESSORIES)
+        self.assertEqual(replace(card, player_id=32002, imported={'gear': row.hex()}).gear(), row)
+        for broken in ('00', 'zz', 5):
+            self.assertEqual(replace(card, imported={'gear': broken}).gear(), card.gear())
+
+
+class Quirks(DiamondDynasty):
+    def test_roster_players_send_their_own(self):
+        cards = ddbridge.DD.cards.values()
+        by_name = {f'{card.first} {card.last}': card.game_fields()['quirks'].split(',') for card in cards}
+        self.assertEqual({len(quirks) for quirks in by_name.values()}, {19})
+        self.assertEqual(by_name['Jacob Misiorowski'][15:17], ['1', '1'])       # Outlier I and II
+        self.assertEqual(by_name['Mason Miller'][15:17], ['1', '0'])
+
+    def test_a_card_sends_the_ones_the_site_lists(self):
+        from dataclasses import replace
+        card = next(card for card in ddbridge.DD.cards.values() if '1' in card.game_fields()['quirks'])
+        listed = replace(card, imported={'quirks': ['Pick Off Artist', 'First-Pitch Hitter', 'Outlier II', 'Unknown']})
+        self.assertEqual([index for index, on in enumerate(listed.quirks()) if on], [2, 7, 16])
+        self.assertEqual(sum(replace(card, imported={'quirks': []}).quirks()), 0)
+        self.assertEqual(replace(card, imported={}).quirks(), card.quirks())
+
+    def test_import_keeps_the_names(self):
+        import card_import26
+        entry = dict(type='mlb_card', uuid='0' * 32, name='A', series='Live', rarity='Gold', team='Mets',
+                     team_short_name='NYM', display_position='RP', ovr=80,
+                     quirks=[{'name': 'Stopper', 'description': '', 'img': ''}])
+        self.assertEqual(card_import26.normalize(entry, {'Live': 1})['quirks'], ['Stopper'])
+        del entry['quirks']
+        self.assertNotIn('quirks', card_import26.normalize(entry, {'Live': 1}))
+
+
+class PictureNames(unittest.TestCase):
+    def test_as_the_game_writes_them(self):
+        from card_art_runtime import game_binding
+        for first, last, name in (('Pete', 'Crow-Armstrong', 'as_crowarmstrong_pete_7'),
+                                  ('José', 'Ramírez', 'as_ramirez_jose_7'), ('J.D.', 'Davis Jr.', 'as_davisjr_jd_7'),
+                                  ('Óscar', 'Mercado', 'as_mercado_ scar_7')):
+            self.assertEqual(game_binding(first, last, 7).name, name)
+
+    def test_pictures_move_to_the_games_names(self):
+        import tempfile
+        import card_art_runtime as art
+        webp = b'RIFF' + struct.pack('<I', 12) + b'WEBPVP8 ' + bytes(4)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            packages = root / 'packages'
+            packages.mkdir()
+            cards = {'1' * 32: art.game_binding('Pete', 'Crow-Armstrong', 11), '2' * 32: art.game_binding('A', 'B', 12)}
+            for uuid in cards:
+                (packages / f'{uuid}.zip').write_bytes(art.texture_archive(art.web_binding(uuid).name, webp))
+
+            def load(**options):
+                bundle = art.ArtBundle.load(packages, coverage=root / 'none', active=cards.keys(), **options)
+                bundle.seed_cache(root / 'cache')
+                return bundle, sorted(path.name for path in (root / 'cache' / 'UI_DOWNLOAD').iterdir())
+
+            load()
+            bundle, files = load(names=cards)
+            self.assertEqual(bundle.bindings, cards)
+            self.assertEqual(files, sorted(art.cache_filename(binding.name) for binding in cards.values()))
+            self.assertNotIn('l26_', (root / 'cache' / 'TEXTURE_CACHE.XML').read_text())
+
+
+class Showdowns(DiamondDynasty):
+    def begin(self, raid):
+        team = self.call('raids.create_team', raid_id=raid.id).findtext('TeamId')
+        self.call('raids.pay_entry_fees', raid_id=raid.id, raid_team_id=team)
+        return team
+
+    def draft(self, team):
+        """Pick the first card of every round and return the rounds as the draft screen counts them."""
+        seen = []
+        for _ in range(40):
+            lineup = self.call('raids.view_lineup', raid_team_id=team).find('arena_lineups')
+            seen.append((int(lineup.get('draft_state')), int(lineup.get('draft_max'))))
+            offers = self.call('raids.get_picks', raid_team_id=team).findall('arena_cards/arena_card')
+            if seen[-1][0] >= seen[-1][1]:
+                self.assertEqual(offers, [])
+                return seen
+            self.assertEqual(len(offers), 4)
+            self.call('raids.pick_card', raid_team_id=team, item_mlb_player_id=offers[0].get('id'))
+        self.fail('the draft never ends')
+
+    def play(self, raid, team, index, won):
+        account = __import__('dd').LOCAL_ACCOUNT_ID
+        self.call('raids.start_node', team_id=team, raid_team_id=team, node_index=index)
+        club = raid.battles[index].club
+        self.assertEqual(self.call('arena_team.view', team_id=club).find('arena_team').get('id'), str(club))
+        return self.call('raids.update_progress', raid_id=raid.id, team_id=team, node_index=index, player_id=account,
+                         raid_success=int(won))
+
+    def test_the_eleven_of_the_game(self):
+        import dd_showdown_catalog as catalog
+        stubs = {'Aaron Nola': 250, '2026 Home Run Derby': 300, '2026 All-Star Game': 800, 'Sonny Gray': 250,
+                 'Max Scherzer': 250, 'Jacob deGrom': 250, 'Astros No-Hitter': 300, 'Kevin Gausman': 250,
+                 'Jackie Robinson Day': 400, 'World Baseball Classic': 400, 'Starter': 300}
+        steps = {'Aaron Nola': 2, '2026 Home Run Derby': 2, '2026 All-Star Game': 7, 'Sonny Gray': 2,
+                 'Max Scherzer': 2, 'Jacob deGrom': 2, 'Astros No-Hitter': 3, 'Kevin Gausman': 2,
+                 'Jackie Robinson Day': 6, 'World Baseball Classic': 6, 'Starter': 2}
+        self.assertEqual({raid.name: sum(battle.stubs for battle in raid.battles) for raid in catalog.RAIDS}, stubs)
+        self.assertEqual({raid.name: len(raid.battles) for raid in catalog.RAIDS}, steps)
+        self.make_team()
+        shown = self.call('raids.enter')
+        self.assertEqual([raid.get('Name') for raid in shown.iter('Raid')], list(stubs))
+
+    def test_every_draft_ends(self):
+        import dd_showdown_catalog as catalog
+        self.make_team()
+        for raid in catalog.RAIDS:
+            with self.subTest(raid=raid.name):
+                self.assertEqual(self.draft(self.begin(raid)), [(done, 9) for done in range(10)])
+
+    def test_runs_carry_to_the_final_boss(self):
+        import dd_showdown_catalog as catalog
+        self.make_team()
+        raid = next(raid for raid in catalog.RAIDS if raid.name == 'Jacob deGrom')
+
+        def target():
+            mission = self.call('singles_mission.view_missions_by_ids', moment_ids=str(raid.moment(1)))
+            return json.loads(mission.find('.//SinglesMission').get('WinningCriteriaDetail'))['stat_conditions'][0]['value']
+
+        team = self.begin(raid)
+        self.draft(team)
+        self.assertEqual(target(), 49)
+        self.play(raid, team, 0, True)                  # 4 runs and 30 bonus runs
+        self.assertEqual(target(), 15)
+        situation = self.call('singles_mission.view_situations', situation_ids=raid.moment(1)).find('Situation')
+        self.assertEqual(json.loads(situation.get('data'))['scoreUser'], 34)
+        before = ddbridge.DD.state['solo_stubs']
+        progress = self.play(raid, team, 1, True).find('RaidProgress')
+        self.assertEqual(progress.get('State'), '3')
+        self.assertEqual(ddbridge.DD.state['solo_stubs'], before + 150)
+
+    def test_losing_to_a_mini_boss(self):
+        import dd_showdown_catalog as catalog
+        self.make_team()
+        for name, state in (('Jacob deGrom', '0'), ('World Baseball Classic', '3')):
+            raid = next(raid for raid in catalog.RAIDS if raid.name == name)
+            team = self.begin(raid)
+            self.draft(team)
+            nodes = self.play(raid, team, 0, False).findall('RaidProgress/Data/Node')
+            with self.subTest(raid=name):               # passed by, or played again
+                self.assertEqual(nodes[0].get('State'), state)
+        self.play(raid, team, 0, True)
+
+
+class SdsConquest(DiamondDynasty):
+    def finish(self, board, tiles=None):
+        """Own the given tiles (all of them by default) and save, as the last capture would."""
+        from copy import deepcopy
+
+        import dd_conquest_local as local
+        dd_ = ddbridge.DD
+        run = deepcopy(local.current_run(dd_.state, board) or local.fresh(board))
+        for tile in board.coords if tiles is None else tiles:
+            run['cells'][str(tile)][0] = local.MINE
+        run['revision'] += 1
+        local.save(dd_, board, run)
+        return local.get_run(dd_.state, board.id)
+
+    def test_real_boards(self):
+        import dd_conquest_catalog as catalog
+        import dd_conquest_local as local
+        boards = {board.name: board for board in catalog.BOARDS.values()}
+        self.assertLessEqual(catalog.LAYOUTS.keys(), boards.keys())
+        self.assertEqual(max(catalog.GRID.values()) + 1, local.GRID_SIZE)
+        for name, layout in catalog.LAYOUTS.items():
+            board = boards[name]
+            drawn = ''.join(layout.rows)
+            self.assertEqual((len(layout.clubs.split()), len(layout.hidden)),
+                             (drawn.count('S') + drawn.count('X'), drawn.count('?') + drawn.count('X')), name)
+            reached, queue = {board.start}, [board.start]
+            for tile in queue:
+                for other in set(local.neighbors(board, tile)) - reached:
+                    reached.add(other)
+                    queue.append(other)
+            self.assertLessEqual(board.coords.keys() - set(board.owned), reached, name)
+        # The game's own opening figures.
+        for name, territories, fans in (('USA East', 26, 30), ('USA Central', 35, 37), ('USA West', 25, 34),
+                                        ('April Showers', 6, 17), ('Egg Map', 1, 14)):
+            tally = local.counts(boards[name], local.fresh(boards[name]))
+            self.assertEqual((tally['territories'], tally['fans'], tally['enemy']), (territories, fans, 0), name)
+
+    def test_users_club_keeps_its_own_logo(self):
+        import dd_conquest_catalog as catalog
+        self.make_team()
+        board = next(iter(catalog.BOARDS.values()))
+        self.call('arena_quests.update_active', challenge_id=board.id)
+        teams = self.call('arena_quests.view', challenge_id=board.id).findall('quests/teams/team')
+        self.assertEqual({team.get('jersey_team_id') for team in teams}, {'-1'})
+        self.assertIn('10001', {team.get('team_id') for team in teams})
+
+    def test_run_on_an_earlier_board_starts_over(self):
+        import dd_conquest_catalog as catalog
+        import dd_conquest_local as local
+        board = next(board for board in catalog.BOARDS.values() if board.name == 'Mom')
+        old = dict(local.fresh(board), cells={'36': [local.MINE, 5]}, receipts={'game': {}}, turn=9)
+        run = local.current_run({'conquest_local': {str(board.id): old}}, board)
+        self.assertEqual((run['turn'], run['receipts'], len(run['cells'])), (1, {'game': {}}, len(board.coords)))
+        self.assertIs(local.current_run({'conquest_local': {str(board.id): run}}, board), run)
+
+    def test_hidden_item(self):
+        import dd_conquest_catalog as catalog
+        self.make_team()
+        for name in ('May Flowers', 'World Baseball Classic', 'USA West'):
+            board = next(board for board in catalog.BOARDS.values() if board.name == name)
+            self.call('arena_quests.update_active', challenge_id=board.id)
+            tile = next(tile for tile, reward in board.hidden.items() if reward == catalog.EXTRAS[name])
+            self.finish(board, [tile])
+            found = self.call('arena_quests.view', challenge_id=board.id).findall('quests/completed_goals/goal')
+            self.assertIn('You found a hidden reward!', [goal.get('description') for goal in found])
+
+    def test_goals_hidden_packs_and_replay(self):
+        import dd_conquest_catalog as catalog
+        self.make_team()
+        board = next(board for board in catalog.BOARDS.values() if board.name == 'Dog')
+        self.call('arena_quests.update_active', challenge_id=board.id)
+
+        import dd_programs
+        from unittest import mock
+        paid = []
+        grant = dd_programs.grant
+
+        def count(dd_, state, reward, *args, **options):
+            paid.append(reward.kind)
+            return grant(dd_, state, reward, *args, **options)
+
+        goal_packs = sum(reward.kind == 'pack' for goal in board.goals for reward in goal.rewards)
+        everything = len(board.hidden) + goal_packs
+        with mock.patch.object(dd_programs, 'grant', count):
+            self.finish(board, [next(iter(board.hidden))])
+            self.assertEqual(paid, ['pack'])
+            found = self.call('arena_quests.view', challenge_id=board.id).findall('quests/completed_goals/goal')
+            self.assertIn('You found a hidden reward!', [goal.get('description') for goal in found])
+            self.finish(board)
+            self.finish(board)                                          # nothing is paid twice
+            self.assertEqual((paid.count('pack'), paid.count('card')), (everything, 1))
+            self.call('arena_quests.restart')
+            self.finish(board)                                          # a repeatable map pays its packs again
+            self.assertEqual((paid.count('pack'), paid.count('card')), (2 * everything, 1))
+        numbers = [goal.get('id') for goal in
+                   self.call('arena_quests.view_challenges').iter('goal')]
+        self.assertEqual(len(numbers), len(set(numbers)))

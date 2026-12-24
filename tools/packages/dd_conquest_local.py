@@ -1,29 +1,46 @@
-"""Routes and persistent game settlement for the original local Conquest boards."""
+"""Routes and persistent game settlement for the Conquest boards."""
 
+from collections import Counter
 from copy import deepcopy
 from uuid import UUID
 
+import dd_economy as economy
 import dd_programs as programs
 import dd_progression
-from dd_conquest_catalog import BOARDS
+from dd_conquest_catalog import BOARDS, COVERS
 from dd_conquest_field import GRID_SIZE, MINE, NEUTRAL, PHASES
 
 
-PROVENANCE = 'Original local map, rules and rewards'
+PROVENANCE = 'Conquest'
 SKILLS = ('Rookie', 'Veteran', 'All-Star', 'Hall of Fame', 'Legend')
 ROOKIE = 4
 
 
+def first_cell(board, tile):
+    if tile == board.start:
+        return [MINE, board.fans - len(board.owned)]
+    if tile in board.owned:
+        return [MINE, 1]
+    return [board.strongholds[tile], 2 + tile % 5] if tile in board.strongholds else [NEUTRAL, 0]
+
+
 def fresh(board):
     return dict(turn=1, phase=0, revision=0, shown=-1, pool=0, cells={
-        str(tile): [board.strongholds.get(tile, NEUTRAL),
-                    board.fans if tile == board.start else 2 + (tile % 5) if tile in board.strongholds else 0]
-        for tile in board.coords
-    }, pending=None, receipts={}, paid=[], repeat_paid=False, notices=[], stolen=0, last_steal=0, early=0)
+        str(tile): first_cell(board, tile) for tile in board.coords
+    }, pending=None, receipts={}, paid=[], notices=[], found=[], found_notices=[], laps=0,
+         last_steal=0)
 
 
 def get_run(state, identifier):
     return state.get('conquest_local', {}).get(str(identifier))
+
+
+def current_run(state, board):
+    """The saved run. A run on an earlier board or goal list starts over and keeps its game receipts."""
+    run = get_run(state, board.id)
+    if run and ('found' not in run or run['cells'].keys() != {str(tile) for tile in board.coords}):
+        return dict(fresh(board), receipts=run['receipts'])
+    return run
 
 
 def active_battle(state):
@@ -64,11 +81,31 @@ def counts(board, run):
     cells = run['cells']
     fans = [fans for owner, fans in cells.values() if owner == MINE]
     enemy = sum(tile != board.start and cells[str(tile)][0] == MINE for tile in board.strongholds)
-    return dict(territories=len(fans), fans=sum(fans), enemy=enemy, stolen=run['stolen'], early=run['early'])
+    return dict(territories=len(fans), fans=sum(fans), enemy=enemy)
 
 
-def paid(run, index, goal):
-    return run['repeat_paid'] if goal.repeatable else index in run['paid']
+def goal_id(board, index):
+    return board.id * 100 + index + 1
+
+
+def reward_label(dd, reward, count):
+    if reward.kind == 'pack':
+        name = economy.PACKS[reward.value].name
+    elif reward.kind == 'card':
+        name = f'{reward.value.series} Series {reward.value.name}'
+    else:
+        name = economy.ITEMS[reward.value][0]
+    return f'{count} x {name}' if count > 1 else name
+
+
+def emit_found(dd, node, parent, board, run):
+    for tile in run['found_notices']:
+        reward = board.hidden[tile]
+        row = node(parent, 'goal', id=goal_id(board, 50 + run['found'].index(tile)), number=len(board.goals) + 1,
+                   description='You found a hidden reward!', complete=1, is_repeatable=int(board.repeatable),
+                   display_index=len(board.goals), has_progress=0, progress_cur=1, progress_max=1, stubs_amount=0,
+                   xp_amount=0, item_id=reward.value, item_quantity=1)
+        programs.reward_face(dd, node, row, reward, preview=True)
 
 
 def emit_goals(dd, node, parent, board, run, *, notices=False):
@@ -76,31 +113,37 @@ def emit_goals(dd, node, parent, board, run, *, notices=False):
     for index, goal in enumerate(board.goals):
         if notices and index not in run['notices']:
             continue
-        complete = paid(run, index, goal)
-        item = next((reward for reward in goal.rewards if reward.kind == 'pack'), None)
-        row = node(parent, 'goal', id=board.id + index + 1, number=index + 1, description=goal.description,
-                   complete=int(complete), is_repeatable=int(goal.repeatable), display_index=index, has_progress=1,
+        complete = index in run['paid']
+        items = [reward for reward in goal.rewards if reward.kind not in ('xp', 'stubs')]
+        item, others = items[0] if items else None, Counter(items[1:])
+        quantity = others.pop(item, 0) + 1
+        text = goal.description
+        if others:
+            # The goal panel draws one reward. The rest are named in its text.
+            text += f" Also earn {', '.join(reward_label(dd, *entry) for entry in others.items())}."
+        row = node(parent, 'goal', id=goal_id(board, index), number=index + 1, description=text,
+                   complete=int(complete), is_repeatable=int(board.repeatable), display_index=index, has_progress=1,
                    progress_cur=goal.target if complete else min(tally[goal.key], goal.target),
                    progress_max=goal.target, stubs_amount=sum(r.value for r in goal.rewards if r.kind == 'stubs'),
                    xp_amount=sum(r.value for r in goal.rewards if r.kind == 'xp'),
-                   item_id=item.value if item else 0, item_quantity=int(item is not None))
+                   item_id=0, item_quantity=quantity if item else 0)
         if item:
-            programs.reward_face(dd, node, row, item, preview=True)
+            row.set('item_id', programs.reward_face(dd, node, row, item, quantity=quantity, preview=True).get('id'))
         else:
             node(row, 'item', id=0, type_id=0, rarity_id=0, rank=0, name='', texture_name='')
 
 
 def challenges(dd, node, parent, selected, clear_notice):
     for board in BOARDS.values():
-        run = get_run(dd.state, board.id) or fresh(board)
-        row = node(parent, 'challenge', id=board.id, name=board.name, preview_texture='CONQUEST_BATTERUPONE',
-                   description='Capture territories and strongholds for local rewards.',
+        run = current_run(dd.state, board) or fresh(board)
+        row = node(parent, 'challenge', id=board.id, name=board.name,
+                   preview_texture=COVERS.get(board.id, 'CONQUEST_BATTERUPONE'),
+                   description='Conquer territories, steal fans and complete map goals to earn rewards.',
                    requires_szn=0, timed=0, time_text='', provenance=PROVENANCE)
-        goals = node(row, 'goals', num_complete=sum(paid(run, index, goal)
-                                                  for index, goal in enumerate(board.goals)))
+        goals = node(row, 'goals', num_complete=len(run['paid']))
         emit_goals(dd, node, goals, board, run)
-        if clear_notice and board.id == selected and run['notices']:
-            save(dd, board, dict(run, notices=[]))
+        if clear_notice and board.id == selected and (run['notices'] or run['found_notices']):
+            save(dd, board, dict(run, notices=[], found_notices=[]))
 
 
 def save(dd, board, run, *, result=None):
@@ -111,16 +154,19 @@ def save(dd, board, run, *, result=None):
         dd_progression.record_game(state, result, 'away', mode='Conquest', dd=dd, card_ids=ids(dd.active_squad()))
     tally = counts(board, run)
     for index, goal in enumerate(board.goals):
-        if paid(run, index, goal) or tally[goal.key] < goal.target:
+        if index in run['paid'] or tally[goal.key] < goal.target:
             continue
         dd_progression.mutable_inventory(state)
         for reward in goal.rewards:
-            programs.grant(dd, state, reward)
-        if goal.repeatable:
-            run['repeat_paid'] = True
-        else:
-            run['paid'].append(index)
+            if not run['laps'] or reward.kind in ('pack', 'xp', 'stubs'):
+                programs.grant(dd, state, reward)
+        run['paid'].append(index)
         run['notices'].append(index)
+    for tile, reward in board.hidden.items():
+        if tile not in run['found'] and run['cells'][str(tile)][0] == MINE:
+            programs.grant(dd, state, reward)
+            run['found'].append(tile)
+            run['found_notices'].append(tile)
     dd.save(state)
 
 
@@ -134,7 +180,7 @@ def board_view(dd, node, response, board, run, team_id):
     outer = node(response, 'quests')
     node(outer, 'quest', chal_id=board.id, turn=run['turn'], phase=run['phase'], start_hex=board.start,
          cap_tally=tally['territories'], fan_tally=tally['fans'],
-         goals_complete=sum(paid(run, index, goal) for index, goal in enumerate(board.goals)),
+         goals_complete=len(run['paid']),
          num_goals=len(board.goals), skip=0, get_story=0, reinforce=run['pool'],
          reinforcements=run['pool'], team_lookup=','.join(map(str, range(31))),
          bits=','.join(map(str, words)), provenance=PROVENANCE)
@@ -146,8 +192,10 @@ def board_view(dd, node, response, board, run, team_id):
              difficulty=skill, difficulty_name=SKILLS[skill])
     teams = node(outer, 'teams')
     for owner in range(31):
-        node(teams, 'team', team_id=team_id if owner == MINE else owner)
-    emit_goals(dd, node, node(outer, 'completed_goals'), board, run, notices=True)
+        node(teams, 'team', team_id=team_id if owner == MINE else owner, jersey_team_id=-1)
+    completed = node(outer, 'completed_goals')
+    emit_goals(dd, node, completed, board, run, notices=True)
+    emit_found(dd, node, completed, board, run)
 
 
 def capture(run, source, target):
@@ -205,11 +253,8 @@ def settle(dd, board, run):
             stolen = min(pending['skill'] - ROOKIE + 1, opponent[1] - 1, 127 - home[1])
             home[1] += stolen
             opponent[1] -= stolen
-            run['stolen'] += stolen
     elif won:
         capture(run, source, target)
-        if target in board.strongholds and run['turn'] <= 4:
-            run['early'] = 1
     result.update(turn=run['turn'], won=won, stolen=stolen, skill_level=pending['skill'],
                   skill_name=SKILLS[pending['skill'] - ROOKIE])
     run['receipts'][result['uuid']] = result
@@ -220,12 +265,12 @@ def settle(dd, board, run):
 
 def record_result(dd, identifier, report, digest, account_id, account_name, created_at, team_id):
     board = BOARDS[identifier]
-    run = deepcopy(get_run(dd.state, board.id))
+    run = deepcopy(current_run(dd.state, board))
     game_uuid = report['game_uuid']
     if str(UUID(game_uuid)) != game_uuid:
         raise ValueError('Invalid Conquest game UUID.')
     if run is None:
-        raise ValueError('Open the local Conquest board first.')
+        raise ValueError('Open the Conquest map first.')
     if game_uuid in run['receipts']:
         if run['receipts'][game_uuid]['digest'] != digest:
             raise ValueError('Conflicting Conquest report.')
@@ -261,7 +306,7 @@ def pair(params, source_key, target_key, default_source=-1):
 
 def reply(dd, response, route, params, node, team_id, identifier):
     board = BOARDS[identifier]
-    stored = get_run(dd.state, identifier)
+    stored = current_run(dd.state, board)
     run = deepcopy(stored) if stored else fresh(board)
     method = route.rsplit('.', 1)[-1]
     pending = run['pending']
@@ -290,7 +335,10 @@ def reply(dd, response, route, params, node, team_id, identifier):
             raise ValueError('Finish the pending Conquest game first.')
         if run['revision'] != run.get('restarted_at', 0):
             revision = run['revision'] + 1
-            run = dict(fresh(board), paid=run['paid'], receipts=run['receipts'],
+            # A finished repeatable map pays its packs, XP and Stubs again. Cards and items are earned once.
+            again = board.repeatable and len(run['paid']) == len(board.goals)
+            run = dict(fresh(board), paid=[] if again else run['paid'], found=[] if again else run['found'],
+                       laps=run['laps'] + int(again), receipts=run['receipts'],
                        revision=revision, restarted_at=revision)
             save(dd, board, run)
         node(response, 'quest_ack', revision=run['revision'])
@@ -340,7 +388,7 @@ def reply(dd, response, route, params, node, team_id, identifier):
             run['pending'] = battle
             save(dd, board, run)
         minimum = battle['minimum']
-        row = node(response, 'challenge', bar_pos=minimum, cq________a_6cvl='Local matchup')
+        row = node(response, 'challenge', bar_pos=minimum, cq________a_6cvl='Matchup')
         for index, skill in enumerate(SKILLS, ROOKIE):
             node(row, 'skill_level', name=skill, locked=int(index < minimum))
     elif method in ('attack_empty', 'fight', 'capture'):

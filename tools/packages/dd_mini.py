@@ -5,15 +5,15 @@ from copy import deepcopy
 
 import dd_progression
 from dd_economy import DDRequestError
-from dd_mini_catalog import CHALLENGES, CLASSIC, CLASSIC_GOAL, SEASONS
+from dd_mini_catalog import CHALLENGES, CLASSIC, SEASONS
 from dd_mini_progress import emit_missions, grant_goals, match_skill, record_goals, reward_totals, skill_label
 
 
 SUB_MODES = (6, 7)
-RUN_ID = CLASSIC.id
-GOAL_ID = CLASSIC_GOAL
 GAME_LENGTH = 3
 SEASON_COVERS = {
+    34100: 'MINISEASONS_SPOOKY',
+    34150: 'MINISEASONS_POSTSEASON',
     34200: 'MINISEASONS_MOONSHOT',
     34250: 'MINISEASONS_PIPELINE',
     34300: 'MINISEASONS_TRADEDEADLINE',
@@ -25,6 +25,7 @@ SEASON_COVERS = {
     34600: 'MINISEASONS_MURAL',
     34650: 'MINISEASONS_CITYSCAPES',
     34700: 'MINISEASONS_NEWTHREADS',
+    34800: 'MOM_PRO_WBC_BKG',      # Fastball port: a wide banner; show26-pc's square icon is stretched across the tile
 }
 CPU_OWNERS = tuple(range(21001, 21008))
 # The title assigns these club names and logos by fixture slot.
@@ -38,7 +39,7 @@ CPU_CLUB_NAMES = (
     ('Tokyo', 'Kaiju', 'TOK'),
 )
 SQUAD_TYPES = frozenset(map(str, range(6, 14)))
-PROVENANCE = 'Original local season, goals and rewards'
+PROVENANCE = 'Mini Seasons'
 
 
 def season_days():
@@ -54,13 +55,18 @@ def season_days():
 DAYS = season_days()
 
 
+def regular_days(run):
+    return DAYS[:run.get('season_length', len(DAYS))]
+
+
 def scoped(params):
     return ('mini_run_id' in params or 'mini_cpu_idx' in params
             or str(params.get('squad_type', '')) in SQUAD_TYPES)
 
 
 def active_id(state):
-    return state.get('mini_active', CLASSIC.id)
+    active = state.get('mini_active', CLASSIC.id)
+    return active if active in SEASONS else CLASSIC.id     # a season that was taken out of the list
 
 
 def get_run(state, identifier):
@@ -76,7 +82,7 @@ def selected_season(state, params):
             continue
         catalogue = CHALLENGES if field == 'goal_id' else SEASONS
         if identifier not in catalogue:
-            raise DDRequestError('Unknown local Mini Seasons challenge.')
+            raise DDRequestError('Unknown Mini Seasons challenge.')
         identifiers.add(catalogue[identifier].id)
     if len(identifiers) > 1:
         raise DDRequestError('The requested Mini Seasons IDs differ.')
@@ -86,7 +92,7 @@ def selected_season(state, params):
 def require_run(state, season):
     run = get_run(state, season.id)
     if run is None:
-        raise DDRequestError('Start the local Mini Season first.')
+        raise DDRequestError('Start the Mini Season first.')
     return run
 
 
@@ -109,7 +115,7 @@ def game_options(dd, params):
     run = get_run(dd.state, season.id) or {}
     default_length = 9 if params.get('game_type') == 'ARENAMINIS9' else GAME_LENGTH
     requested = params.get('difficulty')
-    skill = skill_label(requested) if requested is not None else run.get('skill', season.default_skill)
+    skill = skill_label(requested) if requested is not None else run.get('skill', 'Rookie')
     if skill is None:
         raise DDRequestError('Unsupported Mini Seasons difficulty.')
     return skill, run.get('game_length', default_length)
@@ -135,7 +141,7 @@ def summary_team(team):
 
 
 def regular_results(run, season):
-    for day, result in enumerate(run.get('results', ())[:len(DAYS)]):
+    for day, result in enumerate(run.get('results', ())[:len(regular_days(run))]):
         yield result
         for home, away in DAYS[day][1:]:
             # Deterministic results give CPU clubs records without changing any played fixture.
@@ -152,18 +158,23 @@ def rankings(run, season):
     return records, order
 
 
-def postseason(run, order):
+def postseason(run, order, season=CLASSIC):
     """Return the displayed phase, next matchup and postseason milestones."""
     results = run.get('results', ())
-    if len(results) < len(DAYS):
-        return 'regular', DAYS[len(results)][0], frozenset()
-    if 0 not in order[:4]:
+    days = regular_days(run)
+    if len(results) < len(days):
+        return 'regular', days[len(results)][0], frozenset()
+    seeds = order[:season.qualifiers]
+    if 0 not in seeds:
         return 'eliminated', None, frozenset()
-    seeds = order[:4]
-    semifinal = seeds.index(0)
-    remaining = results[len(DAYS):]
+    remaining = results[len(days):]
     reached = {'qualify'}
-    for phase, rival in (('semifinal', seeds[3 - semifinal]), ('final', seeds[1 if semifinal in (0, 3) else 0])):
+    while len(seeds) > 1:
+        phase = {8: 'quarterfinal', 4: 'semifinal', 2: 'final'}[len(seeds)]
+        reached.add(phase)
+        slot = seeds.index(0)
+        opposite = len(seeds) - 1 - slot
+        rival = seeds[opposite]
         wins = losses = 0
         while remaining:
             result, *remaining = remaining
@@ -175,7 +186,10 @@ def postseason(run, order):
                 break
         if wins < 2:
             return phase, (0, rival) if (wins + losses) % 2 == 0 else (rival, 0), reached
-        reached.add('final' if phase == 'semifinal' else 'champion')
+        # The higher seed wins each CPU series. An upset inherits the bracket slot.
+        seeds = seeds[:len(seeds) // 2]
+        seeds[min(slot, opposite)] = 0
+    reached.add('champion')
     return 'champion', None, reached
 
 
@@ -206,18 +220,19 @@ def preview(dd, season, run, slot, name, node, parent):
 
 def show_run(dd, season, run, new, response, node, team_id, account_id):
     day = len(run['results'])
+    days = regular_days(run)
     standings, order = rankings(run, season)
-    phase, matchup, _ = postseason(run, order)
+    phase, matchup, _ = postseason(run, order, season)
     teams = [table_team(dd, season, slot, team_id, account_id) for slot in range(8)]
     mini = node(response, 'mini_season', run_id=season.id, guid=season.id, state=5 if matchup is None else 0,
                 is_new=int(new), name=season.name, cur_game=day, time_played=0, cpu_sim_day=-1,
                 cpu_sim_game=-1, pitcher_energy='', theme_id=season.theme_id, round=phase,
-                game_length=run.get('game_length', GAME_LENGTH), season_length=len(DAYS),
-                roster_rules=season.rules, postseason_games=2,
+                game_length=run.get('game_length', GAME_LENGTH), season_length=len(days),
+                roster_rules='Open roster.', postseason_games=season.qualifiers.bit_length() - 1,
                 results=','.join(str(int(row['winner'] == 0)) for row in run['results']))
     previews = node(response, 'squads')
     overall = [preview(dd, season, run, slot, team['name'], node, previews) for slot, team in enumerate(teams)]
-    upcoming = DAYS[day] if day < len(DAYS) else [] if matchup is None else [matchup]
+    upcoming = days[day] if day < len(days) else [] if matchup is None else [matchup]
     next_slots = {side: other for home, away in upcoming for side, other in ((home, away), (away, home))}
     results = tuple(regular_results(run, season))
     leader_wins, leader_losses = standings[order[0]]
@@ -229,17 +244,17 @@ def show_run(dd, season, run, new, response, node, team_id, account_id):
                    overall=overall[slot], wins=wins, losses=losses, win_percent=f'{wins / max(1, wins + losses):.3f}',
                    games_back=f'{((leader_wins - wins) + (losses - leader_losses)) / 2:g}',
                    streak=streak, next_opp=teams[next_slots[slot]]['abbreviation'] if slot in next_slots else '-',
-                   playoff_position=int(slot in order[:4]), known=1,
-                   eliminated=int(day >= len(DAYS) and (slot not in order[:4] or slot == 0 and phase == 'eliminated')),
+                   playoff_position=int(slot in order[:season.qualifiers]), known=1,
+                   eliminated=int(day >= len(days) and (slot not in order[:season.qualifiers] or slot == 0 and phase == 'eliminated')),
                    ms_rxm8cf=team['owner_id'], ms_aerqklm=team['stadium_index'])
         for other in range(8):
             head_wins = sum(result['winner'] == slot and result['loser'] == other for result in results)
             head_losses = sum(result['loser'] == slot and result['winner'] == other for result in results)
             row.set(f'team{other + 1}Record', f'{head_wins}-{head_losses}')
     schedule = node(mini, 'schedule')
-    played_playoffs = [[(row['home'], row['away'])] for row in run['results'][len(DAYS):]]
-    next_playoff = [[matchup]] if day >= len(DAYS) and matchup else []
-    for fixtures in (*DAYS, *played_playoffs, *next_playoff):
+    played_playoffs = [[(row['home'], row['away'])] for row in run['results'][len(days):]]
+    next_playoff = [[matchup]] if day >= len(days) and matchup else []
+    for fixtures in (*days, *played_playoffs, *next_playoff):
         schedule_day = node(schedule, 'day')
         for home, away in fixtures:
             node(schedule_day, 'game', home_team=home, away_team=away)
@@ -280,11 +295,6 @@ def show_team(dd, season, run, response, params):
                  team_overrides=dict(mini_cpu=int(slot > 0), wins=wins, losses=losses, **identity))
 
 
-def keep_legacy_first_game(run, season):
-    if season.id == CLASSIC.id and run.get('results') and 'goal_units' not in run:
-        run.setdefault('once_goals', {})[str(CLASSIC_GOAL)] = 1
-
-
 def record_result(dd, report, digest, account_id, account_name, created_at, team_id):
     state = dd.state
     game_uuid = report['game_uuid']
@@ -298,7 +308,7 @@ def record_result(dd, report, digest, account_id, account_name, created_at, team
     season = SEASONS[active_id(state)]
     run = deepcopy(require_run(state, season))
     day = len(run['results'])
-    _, matchup, _ = postseason(run, rankings(run, season)[1])
+    _, matchup, _ = postseason(run, rankings(run, season)[1], season)
     if run['pending'] != day or matchup is None:
         raise DDRequestError('No matching Mini Seasons fixture.')
     slots = dict(zip(('home', 'away'), matchup, strict=True))
@@ -321,11 +331,10 @@ def record_result(dd, report, digest, account_id, account_name, created_at, team
     before = dd_progression.current(state)['xp']
     awards = []
     if finished:
-        keep_legacy_first_game(run, season)
         won = 'home' if totals['home']['runs'] > totals['away']['runs'] else 'away'
         lost = 'away' if won == 'home' else 'home'
         run['results'].append(dict(winner=slots[won], loser=slots[lost], home=slots['home'], away=slots['away']))
-        _, _, reached = postseason(run, rankings(run, season)[1])
+        _, _, reached = postseason(run, rankings(run, season)[1], season)
         side = 'home' if slots['home'] == 0 else 'away'
         aggregate = record_goals(dd, run, season, report, side, reached, match_skill(report))
         stats = run.setdefault('stats', {})
@@ -338,7 +347,7 @@ def record_result(dd, report, digest, account_id, account_name, created_at, team
         team['owner_name'] = account_name if slots[side] == 0 else 'CPU'
     progress = dd_progression.current(state)
     run['receipts'][game_uuid] = dict(digest=digest, teams=teams, created_at=created_at, mode='Mini Seasons',
-                                    awarded=CLASSIC_GOAL in awards, goal_awards=awards, run_id=season.id,
+                                    goal_awards=awards, run_id=season.id,
                                     xp=progress['xp'] - before, aligned_progress=progress,
                                     postgame_grants=dd_progression.game_grants(dd.state, state),
                                     **{key: report[key] for key in
@@ -346,35 +355,6 @@ def record_result(dd, report, digest, account_id, account_name, created_at, team
     run['pending'] = None
     dd.save(state)
     return 'accepted'
-
-
-def cap_allows(season, card):
-    return season.max_rank is None or card.rank <= season.max_rank
-
-
-def build_squad(dd, season):
-    from dd import ids
-
-    squad = dd.state['squad']
-    if all(cap_allows(season, dd.cards[item]) for item in ids(squad)):
-        return deepcopy(squad)
-    candidates = sorted((dd.cards[item] for item in dd.owned(dd.state) if cap_allows(season, dd.cards[item])),
-                        key=lambda card: (-card.rank, card.item))
-    selected = set()
-
-    def choose(predicate):
-        card = next((card for card in candidates if card.player_id not in selected and predicate(card)), None)
-        if card is None:
-            raise DDRequestError('Collect enough eligible players to fill this Mini Seasons squad.')
-        selected.add(card.player_id)
-        return card.item
-
-    lineup = [[choose(lambda card: card.position == pos), pos] for pos in range(1, 9)]
-    batter = lambda card: card.position > 0
-    lineup.append([choose(batter), 9])
-    return dict(lineup=lineup, bench=[choose(batter) for _ in range(4)],
-                starters=[choose(lambda card: card.starter) for _ in range(5)],
-                relief=[choose(lambda card: card.position == 0 and not card.starter) for _ in range(8)])
 
 
 def view_challenges(dd, response, node):
@@ -388,13 +368,13 @@ def view_challenges(dd, response, node):
         squad = ids(run['squad']) if run else ()
         overall = sum(dd.cards[item].rank for item in squad) // max(1, len(squad))
         row = node(response, 'challenge', mission_id=season.challenge_id, run_id=season.id if run else 0,
-                   start=int(bool(run)), classic=int(season.id == CLASSIC.id), cur_game=wins + losses, max_games=len(DAYS),
+                   start=int(bool(run)), classic=int(season.id == CLASSIC.id), cur_game=wins + losses, max_games=len(regular_days(run)),
                    wins=wins, losses=losses, rank=order.index(0) + 1, seconds_played=0,
-                   name=season.name, description=f'{season.description} {season.rules}',
+                   name=season.name, description=season.description,
                    texture=SEASON_COVERS.get(season.id, 'MINISEASONS_CLASSIC'),
                    time_left='', time_colour=0, theme_id=season.theme_id,
-                   game_length=run.get('game_length', GAME_LENGTH), season_length=len(DAYS),
-                   overall=overall, roster_rules=season.rules, provenance=PROVENANCE,
+                   game_length=run.get('game_length', GAME_LENGTH), season_length=len(regular_days(run)),
+                   overall=overall, roster_rules='Open roster.', provenance=PROVENANCE,
                    **{f'reward_{kind}': value for kind, value in totals.items()})
         emit_missions(dd, row, node, season, run)
 
@@ -408,17 +388,20 @@ def enter(dd, season, response, params, node, team_id, account_id):
     requested = int(params.get('game_length', 0) or 0)
     if requested not in (0, 1, 3, 9):
         raise DDRequestError('Unsupported Mini Seasons game length.')
+    season_length = int(params.get('season_length', 0) or 0)
+    if season_length not in (0, 7, 28):
+        raise DDRequestError('Unsupported Mini Seasons season length.')
     length = requested if requested in (3, 9) else (run or {}).get('game_length', GAME_LENGTH)
     restart = bool(run and int(params.get('start_new', 0)) == 1
-                   and postseason(run, rankings(run, season)[1])[1] is None)
+                   and postseason(run, rankings(run, season)[1], season)[1] is None)
     new = run is None or restart
     if new:
         previous = deepcopy(run or {})
-        keep_legacy_first_game(previous, season)
-        run = dict(squad=build_squad(dd, season), results=[], pending=None, receipts=previous.get('receipts', {}),
-                   once_goals=previous.get('once_goals', {}), game_length=length)
-    elif not run['results'] and run['pending'] is None and run.get('game_length', GAME_LENGTH) != length:
-        run = dict(run, game_length=length)
+        run = dict(squad=deepcopy(dd.state['squad']), results=[], pending=None, receipts=previous.get('receipts', {}),
+                   once_goals=previous.get('once_goals', {}), game_length=length,
+                   season_length=season_length or len(DAYS))
+    elif not run['results'] and run['pending'] is None:
+        run = dict(run, game_length=length, season_length=season_length or len(regular_days(run)))
     if prior != season.id or run != get_run(state, season.id):
         dd.save(with_run(dict(state, mini_active=season.id), season, run))
     show_run(dd, season, run, new, response, node, team_id, account_id)
@@ -431,19 +414,10 @@ def squad_route(dd, season, run, response, route, params, node):
         response.find('arena_lineups').set('is_season_squad', '1')
     elif method == 'filter_inventory':
         dd.inventory(response, params, squad_override=run['squad'])
-        cards = response.find('arena_cards')
-        for entry in list(cards):
-            if not cap_allows(season, dd.cards[int(entry.get('item_id'))]):
-                cards.remove(entry)
-        cards.attrib.update(count=str(len(cards)), total=str(len(cards)))
-        response.find('page_stats').set('total', str(len(cards)))
     elif method in ('assign_player', 'swap_position', 'swap_player'):
         if run['pending'] is not None:
             raise DDRequestError('Finish the pending Mini Seasons fixture before editing the squad.')
-        from dd import ids
         squad = dd.edit(route, params, squad_override=run['squad'])
-        if not all(cap_allows(season, dd.cards[item]) for item in ids(squad)):
-            raise DDRequestError(season.rules)
         dd.save(with_run(dd.state, season, dict(run, squad=squad)))
         dd.lineup(response, squad_override=squad)
     elif method == 'content_season_check':
@@ -471,9 +445,9 @@ def reply(dd, response, route, params, node, team_id, account_id):
         return squad_route(dd, season, run, response, route, params, node)
     elif method == 'start_game':
         day = len(run['results'])
-        phase, matchup, _ = postseason(run, rankings(run, season)[1])
+        phase, matchup, _ = postseason(run, rankings(run, season)[1], season)
         if matchup is None:
-            raise DDRequestError('This local Mini Season is complete.')
+            raise DDRequestError('This Mini Season is complete.')
         if run['pending'] != day:
             dd.save(with_run(dd.state, season, dict(run, pending=day)))
         node(response, 'mini_season', run_id=season.id, cur_game=day, round=phase)

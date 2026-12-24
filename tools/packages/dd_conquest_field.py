@@ -97,7 +97,8 @@ def board(dd, node, response, run, team_id):
              difficulty=0, difficulty_name='Rookie')
     teams = node(outer, 'teams')
     for owner in range(31):
-        node(teams, 'team', team_id=team_id if owner == MINE else owner)
+        # Without jersey_team_id the game reads 0: Baltimore's logo for the user's club (main+0xb38618).
+        node(teams, 'team', team_id=team_id if owner == MINE else owner, jersey_team_id=-1)
     emit_goals(dd, node, node(outer, 'completed_goals'), run, notices=True)
 
 
@@ -254,7 +255,7 @@ def reply(dd, response, route, params, node, team_id):
         if club != NEUTRAL and not busy:
             run['pending'] = dict(source=source, target=target, club=club, revision=run['revision'])
             save(dd, run)
-        row = node(response, 'challenge', bar_pos=4, cq________a_6cvl='Local matchup')
+        row = node(response, 'challenge', bar_pos=4, cq________a_6cvl='Matchup')
         for skill in ('Rookie', 'Veteran', 'All-Star', 'Hall of Fame', 'Legend'):
             node(row, 'skill_level', name=skill, locked=int(skill != 'Rookie'))
     elif method == 'attack_empty':

@@ -71,27 +71,27 @@ SILVER_PACK = dd_programs.pack(dd_programs.product(
 QUESTS = {quest.id: quest for quest in (
     Quest(26602, 'Spooky Quest', 0, dd_programs.players('Spooky', (
         ('Kerry Wood', 99, 'CHC'), ('Bo Bichette', 99, 'NYM'))), no_sell=True),
-    Quest(26603, 'Eckersley / Springer [local name]', 1, (
+    Quest(26603, 'Postseason Quest', 1, (
         dd_programs.card('Dennis Eckersley', 'Awards', 99, 'OAK', position='CP'),
         dd_programs.card('George Springer', 'The Show Classics', 99, 'HOU', position='CF'))),
-    Quest(26604, 'Deluxe Moonshot [local name]', 1, (MOONSHOT_PACK,) * 3),
+    Quest(26604, 'Moonshot Quest', 1, (MOONSHOT_PACK,) * 3),
     Quest(QUEST_ID, 'Pipeline Quest', 2, (PIPELINE_PACK,) * 2),
-    Quest(26605, 'Deluxe All-Star Game [local name]', 2, (ALL_STAR_PACK,) * 2),
-    Quest(26606, 'Summer [local name]', 2, dd_programs.players('Summer', (
+    Quest(26605, '2026 All-Star Game Quest', 2, (ALL_STAR_PACK,) * 2),
+    Quest(26606, 'Summer Quest', 2, dd_programs.players('Summer', (
         ('Dick Allen', 95, 'PHI'), ('Gary Sheffield', 95, 'NYY')))),
-    Quest(26607, 'McGriff / Castillo [local name]', 2, dd_programs.players('Vintage', (
+    Quest(26607, 'Vintage Quest', 2, dd_programs.players('Vintage', (
         ('Fred McGriff', 93, 'ATL'), ('Luis Castillo', 93, 'CIN')))),
-    Quest(26608, 'Damon / Smith [local name]', 3, dd_programs.players('Mural', (
+    Quest(26608, 'Mural Quest', 3, dd_programs.players('Mural', (
         ('Johnny Damon', 92, 'BOS'), ('Ozzie Smith', 92, 'STL')))),
-    Quest(26609, 'Young / Parker [local name]', 2, dd_programs.players('Cityscapes', (
+    Quest(26609, 'Cityscapes Quest', 2, dd_programs.players('Cityscapes', (
         ('Michael Young', 91, 'TEX'), ('Dave Parker', 91, 'PIT')))),
-    Quest(26610, 'Egg Vouchers [local name]', 0, tuple(
+    Quest(26610, 'Egg Hunt Quest', 0, tuple(
         dd_programs.item(f'{color} Egg', texture=f'VOUCHER_EGG_{color.upper()}')
         for color in ('Pink', 'Purple'))),
-    Quest(26618, 'Anderson / Broxton [local name]', 4, (
+    Quest(26618, 'Anderson / Broxton Quest', 4, (
         dd_programs.card('Garret Anderson', 'Rookie', 86, 'LAA'),
         dd_programs.card('Jonathan Broxton', 'All-Star', 86, 'LAD', position='CP')), no_sell=True),
-    Quest(GRICH_QUEST_ID, 'Grich / Musial [local name]', 3,
+    Quest(GRICH_QUEST_ID, 'Grich / Musial Quest', 3,
           (dd_programs.card('Stan Musial', 'All-Star', 88, 'STL', position='LF'),
            dd_programs.card('Bob Feller', 'All-Star', 88, 'CLE', position='SP')),
           (dd_programs.card('Bobby Grich', 'Breakout', 86, 'BAL'),
@@ -172,7 +172,7 @@ PERKS = {
     26634: ('Rally Time', 'Exit Velocity boost while losing and with two outs'),
     26635: ('Base Commander', 'Increased Speed while stealing when there are 0 outs'),
     26636: ('Bunt Cheese', 'Slight Drag Bunt boost with no one on base'),
-    CART_PERK_ID: ('Local Scout', 'A local quest perk.'),
+    CART_PERK_ID: ('Scout', 'A quest perk.'),
 }
 PERK_ICONS = {
     PERK_ID: 'oppotaco',
@@ -322,7 +322,7 @@ def perk_or_yip(node, parent, tag, item_id=PERK_ID):
             fields.update(games_remaining=1)
         else:
             item_id = YIP_ID
-            name, effect = 'Local Nerves', 'A local quest effect.'
+            name, effect = 'Nerves', 'A quest effect.'
     else:
         name, effect = PERKS[item_id]
         # Native perk cards suppress both badges with -1 rather than ownership counts.
@@ -554,7 +554,7 @@ def expire_game_penalty(run):
 def concessions(node, response, run):
     cart = node(response, 'coachs_cart', peanuts=run['peanuts'])
     offer = node(cart, 'concession', id=CONCESSION_ID, cost=CONCESSION_COST,
-                 purchased=int(run['purchased']), name='Local Scout', description='A local quest perk.')
+                 purchased=int(run['purchased']), name='Scout', description='A quest perk.')
     perk_or_yip(node, offer, 'item', CART_PERK_ID)
 
 
@@ -726,7 +726,7 @@ def moment_reply(dd, response, route, params, node):
                 continue
             options = json.loads(dd_moments.options(MOMENT_TEAM_ID, situation_id=encounter.situation))
             entry = options['OptionsList'][0]
-            entry['GameplaySetupData'].update(NumInnings=1, HittingDifficulty='1', PitchingDifficulty='1',
+            entry['GameplaySetupData'].update(NumInnings=1, HittingDifficulty='5', PitchingDifficulty='5',
                                               Stadium=str(encounter.club))
             entry['OpponentTeamData']['TeamId'] = encounter.club
             entry['DurationData']['Value'] = encounter.outs
@@ -983,7 +983,7 @@ def reward_breakdown(dd, node, response, quest, run):
     for space in stadiums(quest):
         won = keeps_rewards and space in run['stadiums_defeated']
         render_reward(dd, node, goals, 'goal', reward_spec(dd, SHOW_PACK), id=space, complete=int(won))
-    node(goals, 'goal', id=TREASURE_ID, name='Extract the local treasure',
+    node(goals, 'goal', id=TREASURE_ID, name='Extract the treasure',
          complete=int(keeps_rewards and run['treasure']), stubs=TREASURE_STUBS, xp=0, item_id=0)
     earned = node(challenge, 'rewards_earned')
     if run is not None and run['status'] == 'active':
@@ -996,7 +996,7 @@ def reward_breakdown(dd, node, response, quest, run):
         for owned, product in extraction.get('packs', ()):  # Existing extraction receipts.
             render_reward(dd, node, earned, 'reward', ('pack', product, False), owned_id=owned, amount=1)
         if extraction['stubs']:
-            node(earned, 'reward', id=TREASURE_ID, name='Local treasure', stubs=extraction['stubs'],
+            node(earned, 'reward', id=TREASURE_ID, name='Treasure', stubs=extraction['stubs'],
                  amount=extraction['stubs'], xp=0, item_id=0)
 
 

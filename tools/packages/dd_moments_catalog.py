@@ -435,9 +435,7 @@ def append_legacy(dd, node, response, route, params, key, rest):
         import dd_showdown
         from dd import LOCAL_ACCOUNT_ID
 
-        state = dd.state
-        run = state.get('showdown', {}).get('run')
-        if dd_showdown.handles(route, query, state, run):
+        if dd_showdown.handles(route, query, dd.state):
             dd_showdown.reply(dd, response, route, query, node, TEAM_ID, LOCAL_ACCOUNT_ID)
         if dd_quest.moment_scoped(route, query):
             dd_quest.moment_reply(dd, response, route, query, node)
@@ -506,7 +504,7 @@ def reply(dd, node, response, route, params):
         else:
             for group in selected:
                 for series in group.sets:
-                    description = f'Local challenges for {series.name}.'
+                    description = f'Moments from {series.name}.'
                     if series.name == 'Egg Hunt':
                         description += f' Clear the set for an extra {EGG_BONUS} Stubs.'
                     node(parent, 'Set', Id=series.id, GroupId=group.id, Name=series.name, Description=description,

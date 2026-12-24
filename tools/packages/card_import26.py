@@ -186,6 +186,9 @@ def normalize(card, series):
         raise ValueError(f'invalid secondary positions on {result["name"]}')
     result['secondary_positions'] = [part.strip() for part in secondary.split(',') if part.strip()]
     result.update((field, card[field]) for field in CARD_FIELDS if field in card)
+    if isinstance(card.get('quirks'), list):
+        names = (quirk.get('name') if isinstance(quirk, dict) else quirk for quirk in card['quirks'])
+        result['quirks'] = [name.strip() for name in names if isinstance(name, str)]
     for field in RATINGS:
         value = card.get(field)
         if value is not None:

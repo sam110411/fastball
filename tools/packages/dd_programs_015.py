@@ -2,7 +2,6 @@
 
 from dataclasses import replace
 
-import dd_economy as economy
 
 
 DIVISIONS = (
@@ -46,6 +45,9 @@ def build_programs():
     mission, product, linked, evenly, with_xp = p.mission, p.product, p.linked, p.evenly, p.with_xp
     show, ballin = p.SHOW, p.BALLIN
     wbc, all_star, derby, draft, dreams = p.WBC_SERIES, '2026 All-Star', '2026 Home Run Derby', '2026 Draft', 'Field of Dreams'
+    # Fastball port: no 2026 Draft player is on the Switch game's roster, so Pipeline prospects count for those goals too.
+    # Without it the Home Run Derby program stops at 45 of the 50 points its last reward needs.
+    prospects = ('series_any', (draft, 'Pipeline'))
 
     def players(series, entries):
         return tuple(card(name, series, ovr, recorded_club=club) for name, ovr, club in entries)
@@ -66,9 +68,9 @@ def build_programs():
         return replace(linked(key, title, 1, points, 'Collections', description, identifier), group=group)
 
     wbc_players = (
-        ('Ondrej Satoria', 85, 'SP'), ('Raidel Martínez', 86, 'CP'),
-        ('Johan Camargo', 80, '1B'), ('Vance Worley', 86, 'SP'),
-        ('Kensuke Kondoh', 89, 'RF'), ('Eddie Rosario', 89, 'LF'), ('Teruaki Sato', 84, '3B'),
+        ('Ondrej Satoria', 85), ('Raidel Martínez', 86),
+        ('Johan Camargo', 80), ('Vance Worley', 86),
+        ('Kensuke Kondoh', 89), ('Eddie Rosario', 89), ('Teruaki Sato', 84),
     )
     wbc_bonus = (
         ('Bo-gyeong Moon', 89), ('Hyun-Jin Ryu', 86), ('Hyun-Min Ahn', 89),
@@ -89,14 +91,14 @@ def build_programs():
                        500, 10, wbc_bonus_group if bonus else wbc_program_group, 'pxp',
                        description=prefix + goal, selector=('editions', (name, wbc, (ovr, 99) if either else (ovr,))))
 
-    wbc_rewards = [card(name, wbc, 99, position=position) for name, _, position in wbc_players]
+    wbc_rewards = [p.wbc_card(name, 99) for name, _ in wbc_players]
     wbc99 = p.Program(p.WBC99, 'wbc99', '99 OVR World Baseball Classic', evenly(10, (
         with_xp(wbc_rewards[0], 1000), with_xp(wbc_rewards[1], 1000), (show,) * 5,
         with_xp(wbc_rewards[2], 1000), with_xp(wbc_rewards[3], 1000), (ballin,) * 5,
         with_xp(wbc_rewards[4], 1000), with_xp(wbc_rewards[5], 1000), (ballin,) * 5,
         with_xp(wbc_rewards[6], 2026),
     )), (
-        *(wbc_pxp(name, ovr) for name, ovr, _ in wbc_players),
+        *(wbc_pxp(name, ovr) for name, ovr in wbc_players),
         *(mission(f'series-{stat}-{target}', f'{prefix}{target:,} {label} w/ Series', target, 10, wbc_series_group,
                    stat, description=f'{prefix}Tally {target:,} {noun} with World Baseball Classic series players.',
                    repeatable=bool(prefix), selector=('series', wbc))
@@ -279,7 +281,8 @@ def build_programs():
               ('250 PXP w/ Spotlight Nathan Flewelling', 250,
                'Nathan Flewelling earned 2026 MLB Futures Game MVP honors. Tally 250 Parallel XP with Spotlight Nathan Flewelling (earnable in this program).',
                ('exact', (flewell.value,))),
-              ('2,026 PXP w/ 2026 Draft Series', 2026, 'Tally 2,026 Parallel XP with 2026 Draft Series players.', ('series', draft)),
+              ('2,026 PXP w/ 2026 Draft or Pipeline Series', 2026,
+               'Tally 2,026 Parallel XP with 2026 Draft and/or Pipeline Series players.', prospects),
               ('2,026 PXP w/ 2026 Home Run Derby Series', 2026, 'Tally 2,026 Parallel XP with 2026 Home Run Derby Series players.', ('series', derby)),
           ))),
         *(collect(ALL_STAR_COLLECTION_BASE + index, f'all-star-collection-{index}', f'Collect {title}', asg_collection_group,
@@ -312,8 +315,11 @@ def build_programs():
                 description='Tally 5 home runs with players from any team represented in the 2026 Home Run Derby: Rays, Yankees, Royals, Red Sox, Cardinals, Phillies, & White Sox.',
                 selector=('clubs', (3, 2, 8, 1, 24, 18, 5))),
         *(mission(f'hr-{series}', f'HR w/ {label} Series', target, 5, 'Missions', 'home_runs',
-                   description=f'Tally {target} home runs with any {label} Series players.', selector=('series', series))
-          for series, label, target in ((all_star, all_star, 10), (draft, '2026 MLB Draft', 10), (derby, derby, 5))),
+                   description=f'Tally {target} home runs with any {label} Series players.', selector=selector)
+          for series, label, target, selector in (
+              (all_star, all_star, 10, ('series', all_star)),
+              (draft, '2026 MLB Draft or Pipeline', 10, prospects),
+              (derby, derby, 5, ('series', derby)))),
         replace(linked('derby-final', '2026 Home Run Derby Showdown', 1, 10, 'Showdown',
                        showdown_description, DERBY_RAID),
                 progress_label='Defeat the 2026 Home Run Derby Showdown Final Boss',
