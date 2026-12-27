@@ -19,8 +19,8 @@ goes to the log (default <install folder>/logs/packages-server.log).
 certificate made before the first game. It fails when the game data has no equipment to give (tools/equipment).
 
 --child is how the runtime starts it: the folders come as lines on standard input ("romfs <the game's romfs folder>",
-"data <folder>", "log <file>", then "start"), and the server ends when its standard input closes, which it does when
-the game ends, however it ends.
+"data <folder>", "log <file>", "logos 1" from a game with the patch set dd_logos, then "start"), and the server ends
+when its standard input closes, which it does when the game ends, however it ends.
 
 Standard library only.
 """
@@ -43,6 +43,7 @@ import core  # noqa: E402
 from core import HANDLERS, log  # noqa: E402
 
 PING_EVERY = 8.0            # the client drops a link after 20 s with nothing received
+PATIENCE = 20.0             # seconds for a start with many new card pictures: the runtime waits 30 for "ready"
 
 
 class State:
@@ -239,9 +240,11 @@ class Server:
             self.http_sock.close()
 
 
-def start(romfs, data, port=0):
-    """A listening Server for the game files in `romfs`, keeping its state and certificate in `data`."""
+def start(romfs, data, port=0, until=None):
+    """A listening Server for the game files in `romfs`, keeping its state and certificate in `data`. `until`: when
+    to leave what can wait (ddbridge.init)."""
     import handlers  # noqa: F401  (registers the message handlers)
+    import login
     import services
     data.mkdir(parents=True, exist_ok=True)
     cert_file, key_file = data / 'cert.pem', data / 'key.pem'
@@ -249,8 +252,9 @@ def start(romfs, data, port=0):
         log(f'made a certificate for this PC: {cert_file}')
     state = State(data / 'state.json')
     services.init(romfs, state)
+    login.set_name(data)
     import ddbridge
-    ddbridge.init(romfs, data)
+    ddbridge.init(romfs, data, until)
     srv = Server(state, cert_file, key_file, port)
     if ddbridge.ROSTERS and ddbridge.SETTINGS.get('roster_download', False):
         log(f'plain HTTP for downloads on 127.0.0.1:{srv.serve_plain_http()}')
@@ -258,7 +262,8 @@ def start(romfs, data, port=0):
 
 
 def child_settings(stdin):
-    """The runtime's lines on standard input, up to "start": -> {'romfs': Path, 'data': Path, 'log': Path}."""
+    """The runtime's lines on standard input, up to "start": -> {'romfs': Path, 'data': Path, 'log': Path, 'logos':
+    True}; the last only when it was said."""
     got = {}
     for raw in iter(stdin.readline, b''):
         key, _, value = raw.decode('utf-8').strip().partition(' ')
@@ -266,6 +271,8 @@ def child_settings(stdin):
             break
         if key in ('romfs', 'data', 'log') and value:
             got[key] = Path(value)
+        elif key == 'logos':
+            got[key] = value == '1'     # Fastball's patch set dd_logos is in the game (dd_logo.py)
     missing = [k for k in ('romfs', 'data', 'log') if k not in got]
     if missing:
         raise SystemExit(f'failed the runtime did not say: {", ".join(missing)}')
@@ -291,9 +298,12 @@ def main():
     ap.add_argument('--child', action='store_true', help='started by the runtime: see above')
     ap.add_argument('--check', action='store_true', help='start, say whether it works, and end')
     a = ap.parse_args()
+    began = time.monotonic()
     if a.child:
         got = child_settings(sys.stdin.buffer)
         romfs, data, log_file = got['romfs'], got['data'], got['log']
+        import dd_logo
+        dd_logo.EXACT = got.get('logos', False)
     elif a.game:
         romfs = a.game / 'game' / 'romfs'
         data = a.data or a.game / 'profile' / 'offline-packages'
@@ -303,7 +313,7 @@ def main():
     try:
         log_file.parent.mkdir(parents=True, exist_ok=True)
         core.LOGF = open(log_file, 'w', encoding='utf-8')
-        server, cert_file = start(romfs, data, a.port)
+        server, cert_file = start(romfs, data, a.port, began + PATIENCE if a.child else None)
         if a.check:
             import services
             items = sum(map(len, services.BY_RARITY.values()))

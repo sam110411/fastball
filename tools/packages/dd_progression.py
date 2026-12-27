@@ -1,103 +1,70 @@
-"""Recorded Show 26 XP path and Starter Program content."""
+"""The XP Reward Path: its levels and missions, what a game earns on it, and the page after a game."""
 
 from bisect import bisect_right
-from collections import Counter
 from copy import deepcopy
 from dataclasses import dataclass
 
 import dd_economy as economy
-from dd_gameplay_xp import report_xp
+import dd_rewards
 
 
 XP_PATH = 26026
-STARTER = 26027
-BONUS_INTERVAL = 30000
-GAMEPLAY_XP = 50  # Local fallback credit for finished games without verified native stats.
+NAME = '10th Inning XP Path'
 # The track's PROGRESS_SUBTITLE query uses this XML key (hash 0x9d6f7654).
 TRACK_CURRENCY = 'progress_currency_paap5ap5_j1_'
 CURRENCY_XP, CURRENCY_AFFINITY, CURRENCY_STARS = 0, 1, 2
 
+P = lambda product: dd_rewards.Reward('pack', product, False)
+C = lambda item: dd_rewards.Reward('catalogue', item, False)
+S = lambda amount: dd_rewards.Reward('stubs', amount)
 
-@dataclass(frozen=True)
-class Reward:
-    kind: str
-    value: int
-
-    @property
-    def name(self):
-        if self.kind == 'pack':
-            return economy.PACKS[self.value].name
-        if self.kind == 'card':
-            name, series, rank, _ = economy.REWARD_CARDS[self.value]
-            return f'{rank} {name} ({series})'
-        if self.kind == 'item':
-            return economy.ITEMS[self.value][0]
-        return f'{self.value:,} {"Stubs" if self.kind == "stubs" else "XP"}'
-
-
-P = lambda product: Reward('pack', product)
-C = lambda item: Reward('card', item)
-I = lambda item: Reward('item', item)
-S = lambda amount: Reward('stubs', amount)
-X = lambda amount: Reward('xp', amount)
-
-XP_LEVELS = (
-    (3000, P(economy.NOW_LATER)),
-    (7500, P(economy.BALLIN)),
-    (12500, P(economy.SHOW_PACK)),
-    (17500, S(500)),
-    (22500, P(economy.NOW_LATER)),
-    (27500, C(68869)),
-    (32500, S(500)),
-    (37500, P(economy.SHOW_PACK)),
-    (42500, P(economy.BALLIN)),
-    (50000, P(economy.REWIND)),
-    (57500, P(economy.NOW_LATER)),
-    (65000, C(68930)),
-    (72500, S(1000)),
-    (80000, P(economy.BALLIN)),
-    (87500, P(economy.FINEST)),
-    (95000, C(68543)),
-    (102500, P(economy.NOW_LATER)),
-    (110000, P(economy.HEADLINERS)),
-    (117500, P(economy.BALLIN)),
-    (125000, S(1000)),
-    (132500, P(economy.LIVE88)),
-    (140000, C(69709)),
-    (150000, P(economy.NOW_LATER)),
-    (160000, S(1000)),
-    (170000, P(economy.REWIND)),
-    (180000, P(economy.HEADLINERS)),
-    (190000, P(economy.BALLIN)),
-    (200000, S(1500)),
-    (210000, P(economy.NOW_LATER)),
-    (220000, P(economy.ULTRA_FINEST)),
-    (230000, P(economy.BALLIN)),
-    (240000, C(68853)),
-    (250000, P(economy.SHOW_PACK)),
-    (260000, S(2000)),
-    (270000, P(economy.NOW_LATER)),
-    (280000, P(economy.HEADLINERS)),
-    (290000, P(economy.REWIND)),
-    (300000, S(2500)),
-    (310000, P(economy.NOW_LATER)),
-    (325000, C(68858)),
-    (340000, P(economy.HEADLINERS)),
-    (355000, P(economy.LIVE90)),
-    (370000, P(economy.NOW_LATER)),
-    (385000, P(economy.CHASE_ANY)),
-    (400000, C(68896)),
+LEVELS = (
+    (3000, (P(economy.NOW_LATER),)),
+    (7500, (P(economy.BALLIN),)),
+    (12500, (P(economy.SHOW_PACK),)),
+    (17500, (S(500),)),
+    (22500, (P(economy.NOW_LATER),)),
+    (27500, (C(68869),)),
+    (32500, (S(500),)),
+    (37500, (P(economy.SHOW_PACK),)),
+    (42500, (P(economy.BALLIN),)),
+    (50000, (P(economy.REWIND),)),
+    (57500, (P(economy.NOW_LATER),)),
+    (65000, (C(68930),)),
+    (72500, (S(1000),)),
+    (80000, (P(economy.BALLIN),)),
+    (87500, (P(economy.FINEST),)),
+    (95000, (C(68543),)),
+    (102500, (P(economy.NOW_LATER),)),
+    (110000, (P(economy.HEADLINERS),)),
+    (117500, (P(economy.BALLIN),)),
+    (125000, (S(1000),)),
+    (132500, (P(economy.LIVE88),)),
+    (140000, (C(69709),)),
+    (150000, (P(economy.NOW_LATER),)),
+    (160000, (S(1000),)),
+    (170000, (P(economy.REWIND),)),
+    (180000, (P(economy.HEADLINERS),)),
+    (190000, (P(economy.BALLIN),)),
+    (200000, (S(1500),)),
+    (210000, (P(economy.NOW_LATER),)),
+    (220000, (P(economy.ULTRA_FINEST),)),
+    (230000, (P(economy.BALLIN),)),
+    (240000, (C(68853),)),
+    (250000, (P(economy.SHOW_PACK),)),
+    (260000, (S(2000),)),
+    (270000, (P(economy.NOW_LATER),)),
+    (280000, (P(economy.HEADLINERS),)),
+    (290000, (P(economy.REWIND),)),
+    (300000, (S(2500),)),
+    (310000, (P(economy.NOW_LATER),)),
+    (325000, (C(68858),)),
+    (340000, (P(economy.HEADLINERS),)),
+    (355000, (P(economy.LIVE90),)),
+    (370000, (P(economy.NOW_LATER),)),
+    (385000, (P(economy.CHASE_ANY),)),
+    (400000, (C(68896),)),
 )
-STARTER_LEVELS = (
-    (1, (C(542001), S(200))), (3, (I(541011), X(3500))), (5, (I(541012),)),
-    (10, (I(541013),)), (15, (C(66490), X(5000))), (20, (P(economy.SHOW_PACK),)),
-    (25, (I(541014),)), (30, (X(5000),)), (35, (C(542003),)),
-    (40, (I(541015), X(5000))), (45, (P(economy.BALLIN),)), (60, (C(542004), X(5000))),
-)
-PROGRAMS = {
-    XP_PATH: ('10th Inning XP Path', tuple((threshold, (reward,)) for threshold, reward in XP_LEVELS)),
-    STARTER: ('Starter', STARTER_LEVELS),
-}
 ROUTES = frozenset(('arena.active_xp_program', 'mission.view_client', 'program.mission_details',
                     'program.all_progress', 'program.view', 'program.list_filtered', 'program.list',
                     'program.overview', 'program.find_active'))
@@ -109,23 +76,23 @@ class Task:
     name: str
     target: int
     credit: int
-    group: str = 'Stats'
-    detail: str = ''
-    stat: str = ''
-    modes: tuple[str, ...] = ()
+    group: str
+    detail: str
+    stat: str
+    modes: tuple = ()
 
 
 GAMEPLAY_XP_DESCRIPTION = ('Play any mode in MLB The Show! Each game you play earns XP '
                            'which progresses this program and unlocks new rewards.')
 BOSS_COLLECTION = 'Inning Boss Collection'
 FIRST_DROP = '1st Drop Missions'
-XP_TASK_GROUPS = (
+TASK_GROUPS = (
     (BOSS_COLLECTION, 'Collect the 9th Inning XP Reward Path bosses and the 10th Inning XP Path Voucher.'),
     (FIRST_DROP, 'Complete Missions in Diamond Dynasty games to earn XP in the 10th Inning XP Reward Path.'),
 )
-# The stock View Collection action passes the goal ID as collection_id.
-XP_COLLECTION_IDS = {'ninth_inning_boss_collection': 27600, 'tenth_inning_xp_path_voucher': 27601}
-XP_TASKS = (
+# The missions that a collection finishes: its number, which View Collection passes on.
+COLLECTIONS = {'ninth_inning_boss_collection': 27600, 'tenth_inning_xp_path_voucher': 27601}
+TASKS = (
     Task('runs', '10 Runs', 10, 4000, FIRST_DROP, 'Score 10 runs on any difficulty.', 'RUNS'),
     Task('conquest_strikeouts', '20 Strikeouts in Conquest', 20, 5500, FIRST_DROP,
          'Strike out 20 batters in Conquest on any difficulty.', 'K', ('Conquest',)),
@@ -141,35 +108,6 @@ XP_TASKS = (
     Task('tenth_inning_xp_path_voucher', '10th Inning XP Path Voucher', 1, 30000, BOSS_COLLECTION,
          'Collect the 10th Inning XP Path Voucher for 30,000 XP.', 'collected', ('Collections',)),
 )
-STARTER_TASKS = (
-    Task('moment_judge', 'Aaron Judge', 1, 3, 'Moments', 'Get one hit on Rookie.'),
-    Task('moment_ohtani', 'Shohei Ohtani', 1, 3, 'Moments', 'Get one extra-base hit on Rookie.'),
-    Task('moment_pujols', 'Albert Pujols', 1, 3, 'Moments', 'Rookie'),
-    Task('moment_felix', 'Felix Hernandez', 1, 3, 'Moments', 'Record three outs and one strikeout without allowing a run on Rookie.'),
-    Task('moment_tulo', 'Troy Tulowitzki', 1, 3, 'Moments', 'Rookie'),
-    Task('wins', 'Win 1 Game', 1, 3), Task('hits', '5 Hits', 5, 3),
-    Task('home_runs', '1 Home Run', 1, 3), Task('strikeouts', '5 Strikeouts', 5, 3),
-    Task('pitching_outs', 'Pitch 5 Innings', 15, 3),
-    Task('common_collection', 'Collect 9 Common Live Series Players', 9, 5, 'Collections'),
-    Task('bat_skin_collection', 'Collect a Bat Skin', 1, 5, 'Collections'),
-    Task('unlockable_collection', 'Collect an Unlockable', 1, 5, 'Collections'),
-    Task('common_exchange', 'Exchange Common Live Series Players', 300, 5, 'Exchange'),
-    Task('starter_showdown', 'Defeat the Starter Showdown Final Boss', 1, 10, 'Showdown',
-         'Free entry. The two nodes award 100 and 200 Stubs.'),
-)
-TASKS = {XP_PATH: XP_TASKS, STARTER: STARTER_TASKS}
-GROUP_TYPE = {'Stats': 10, 'Moments': 11, 'Collections': 12, 'Exchange': 13, 'Showdown': 14}
-
-
-def apply_reward(state, progress, reward, *, no_sell=False):
-    if reward.kind == 'pack':
-        economy.give_packs(state, reward.value, no_sell=no_sell)
-    elif reward.kind in ('card', 'item'):
-        economy.give_item(state, reward.value, no_sell=no_sell)
-    elif reward.kind == 'stubs':
-        state['program_stubs'] = state.get('program_stubs', 0) + reward.value
-    else:
-        progress['xp'] += reward.value
 
 
 def current(state):
@@ -180,30 +118,23 @@ def advance(state, gameplay_xp, increments=None):
     """Update a new save value before the caller atomically saves its verified receipt."""
     mutable_inventory(state)
     before = current(state)
-    progress = dict(xp=before.get('xp', 0) + gameplay_xp, stars=before.get('stars', 0),
-                    stats=dict(before.get('stats', {})), bonus_claims=before.get('bonus_claims', 0))
-    stats = progress['stats']
+    old, stats, xp = before.get('stats', {}), dict(before.get('stats', {})), before.get('xp', 0)
     for key, count in (increments or {}).items():
         stats[key] = stats.get(key, 0) + count
-    for program, key in ((STARTER, 'stars'), (XP_PATH, 'xp')):
-        for task in TASKS[program]:
-            if before.get('stats', {}).get(task.key, 0) < task.target <= stats.get(task.key, 0):
-                progress[key] += task.credit
-        for threshold, rewards in PROGRAMS[program][1]:
-            if before.get(key, 0) < threshold <= progress[key]:
-                for reward in rewards:
-                    apply_reward(state, progress, reward, no_sell=program == STARTER)
-    bonus = max(0, progress['xp'] - XP_LEVELS[-1][0]) // BONUS_INTERVAL
-    if bonus > progress['bonus_claims']:
-        economy.give_packs(state, economy.SHOW_PACK, bonus - progress['bonus_claims'])
-        progress['bonus_claims'] = bonus
-    state['progression'] = progress
-    return progress['xp'] - before.get('xp', 0)
+    earned = gameplay_xp + sum(task.credit for task in TASKS
+                               if old.get(task.key, 0) < task.target <= stats.get(task.key, 0))
+    state['progression'] = dict(before, xp=xp + earned, stats=stats)
+    for threshold, rewards in LEVELS:
+        if xp < threshold <= xp + earned:
+            for reward in rewards:
+                dd_rewards.grant(None, state, reward, source=NAME)
+    return earned
 
 
 def record_game(state, report, side, *, mode='', dd=None, card_ids=None):
-    if report['outcome'] != 'FINISHED':
-        return 0
+    """Credit a game's missions and Parallel XP; its XP comes from the game itself (gameplay_xp). One that was left
+    early pays Parallel XP alone: missions need finished games."""
+    finished = report['outcome'] == 'FINISHED'
     other = 'home' if side == 'away' else 'away'
     totals = report['totals']
     metrics = report.get('progress_stats', {})
@@ -215,20 +146,21 @@ def record_game(state, report, side, *, mode='', dd=None, card_ids=None):
                       pitching_outs=batting.get('pitching_outs', 0), total_bases=batting.get('total_bases', 0))
     if mode == 'Conquest':
         increments['conquest_strikeouts'] = strikeouts
-    elif mode == 'Ranked':
-        increments['ranked_xbh'] = batting.get('extra_base_hits', 0)
-    tracked = report.get('game_uuid') or report.get('uuid')
-    if tracked:
-        import dd_programs
-        dd_programs.backfill_program_aggregates(dd, state)
-    before = current(state)['xp']
-    calculated_xp = report_xp(report, side)
-    advance(state, GAMEPLAY_XP if calculated_xp is None else calculated_xp, increments)
+    increments['ranked_xbh'] = batting.get('extra_base_hits', 0)        # nobody plays online here
+    tracked = report.get('game_uuid')
+    before = current(state).get('xp', 0)
+    advance(state, 0, increments if finished else None)
     if tracked:
         import dd_affinity
+        import dd_programs
         if dd is not None and card_ids is None:
             from dd import ids
-            card_ids = ids(state['squad'])
+            card_ids = ids(dd.active_squad(state))
+        if dd is not None:
+            import dd_growth
+            dd_growth.record_game(dd, state, report, side, set(card_ids or ()))
+        if not finished:
+            return current(state)['xp'] - before
         dd_programs.record_game(dd, state, report, side, mode or 'Play vs CPU',
                                 extra_programs=dd_affinity.PROGRAMS if dd is not None else (),
                                 allowed_items=set(card_ids or ()))
@@ -236,233 +168,214 @@ def record_game(state, report, side, *, mode='', dd=None, card_ids=None):
 
 
 def task_row(node, parent, task, index, stats, tag):
-    current = min(task.target, stats.get(task.key, 0))
-    row = node(parent, tag, id=index, name=task.name, description=task.detail or task.name,
-                type=GROUP_TYPE[task.group], category=task.group, tickets=task.credit, no_sell=1,
-                progress_current=current, progress_max=task.target, is_complete=int(current == task.target),
-                difficulty='Rookie' if task.group == 'Moments' else '')
-    if task.key == 'common_exchange':
-        row.set('mission_id', '721013')
-    if task.group == 'Collections':
-        row.set('collection_id', str({
-            'common_collection': 27251, 'bat_skin_collection': 27252, 'unlockable_collection': 27253,
-        }[task.key]))
-    return row
-
-
-def xp_task_row(node, parent, task, index, stats, tag):
-    from dd_programs import ANY_MODE, local_id
+    from dd_programs import ANY_MODE
 
     count = min(task.target, stats.get(task.key, 0))
     modes = task.modes or ANY_MODE
-    collection_id = XP_COLLECTION_IDS.get(task.key)
-    row = node(parent, tag, id=collection_id or index, name=task.name, description=task.detail, type_tab=0,
-               type=4 if collection_id else 0, tickets=task.credit,
-               mode_name=', '.join(modes), stat=task.stat, progress_current=count,
-               progress_max=task.target, is_complete=int(count == task.target))
-    items = node(row, 'items')
-    if task.key == 'tenth_inning_xp_path_voucher':
-        item = local_id('item', task.name)
-        node(items, 'item', id=item, item_id=item, name=task.name, type_id=7, rarity_id=4,
-             texture_name='VOUCHER_COLLECT_INNING_10', quantity=1, no_sell=-1)
+    collection = COLLECTIONS.get(task.key)
+    row = node(parent, tag, id=collection or index, name=task.name, description=task.detail, type_tab=0,
+               type=4 if collection else 0, tickets=task.credit, mode_name=', '.join(modes), stat=task.stat,
+               progress_current=count, progress_max=task.target, is_complete=int(count == task.target))
+    node(row, 'items')
     where = node(row, 'where_to_play')
     for mode in modes:
         node(where, 'mode', name=mode)
 
 
-def xp_path_detail(dd, node, header, stage, progress):
-    from dd_programs import Reward as TrackReward, local_id, tier_row
-
-    maximum = XP_LEVELS[-1][0]
-    earned = progress.get('xp', 0)
-    visible = min(earned, maximum)
-    bonus_progress = max(0, earned - maximum) % BONUS_INTERVAL
-    header.attrib.update(max_bonus_tickets=str(BONUS_INTERVAL), unlimited_tickets_earned=str(bonus_progress))
-    bonus = economy.PACKS[economy.SHOW_PACK]
-    node(node(header, 'unlimited_rewards'), 'unlimited_reward', name=bonus.name,
-         texture_name=bonus.texture, amount=0, type_id=4)
-    node(header, 'bonus_loop', start_xp=maximum, interval=BONUS_INTERVAL,
-         progress_current=bonus_progress,
-         next_xp=maximum + BONUS_INTERVAL * (progress.get('bonus_claims', 0) + 1),
-         claimed=progress.get('bonus_claims', 0))
-    node(stage, 'goals', id=local_id('group', f'{XP_PATH}:Gameplay XP'), name='Gameplay XP',
-         description=GAMEPLAY_XP_DESCRIPTION, mode_name='All modes', type=0, is_group=0, type_tab=0)
-    groups = {name: node(stage, 'goals', id=local_id('group', f'{XP_PATH}:{name}'),
-                         name=name, description=description, type=2, is_group=1, type_tab=0)
-              for name, description in XP_TASK_GROUPS}
-    stats = progress.get('stats', {})
-    for index, task in enumerate(XP_TASKS, 1):
-        xp_task_row(node, groups[task.group], task, index, stats, 'goal')
-
-    rewards = node(header, 'rewards')
-    for index, (threshold, reward) in enumerate(XP_LEVELS, 1):
-        # The progression ledger uses the same numeric item IDs for grants.
-        face = TrackReward('catalogue' if reward.kind == 'card' else reward.kind, reward.value, no_sell=False)
-        tier_row(dd, node, rewards, index, threshold, (face,), visible, earned >= threshold)
+def mission_rows(stats):
+    """The missions for the newer Programs pages (dd_programs.mission_types)."""
+    from dd_programs import MISSION_KINDS, MissionRow
+    return [MissionRow(MISSION_KINDS['collection'] if task.key in COLLECTIONS else 2, task.name, task.detail,
+                       min(task.target, stats.get(task.key, 0)), task.target, task.credit) for task in TASKS]
 
 
-def tier_items(dd, node, row, rewards, no_sell):
-    items = node(row, 'items')
-    extras = node(row, 'extras')
-    for reward in rewards:
-        if reward.kind == 'pack':
-            economy.pack_row(node, items, reward.value, {'product': reward.value, 'no_sell': no_sell})
-        elif reward.kind in ('card', 'item'):
-            face = economy.profile_item(node, items, economy.item_fields(dd, reward.value), 1, no_sell)
-            face.set(economy.ITEM_LABEL_FIELD, face.get('name'))
-        else:
-            node(extras, 'extra', amount=reward.value, type_index=1 if reward.kind == 'stubs' else 2,
-                 label='Stubs' if reward.kind == 'stubs' else 'XP')
+def detail(dd, node, header, progress):
+    from dd_programs import mission_types, reward_path
 
-
-def program(dd, node, parent, program_id, progress, *, tiers=True):
-    name, levels = PROGRAMS[program_id]
-    xp = program_id == XP_PATH
-    value = progress.get('xp' if xp else 'stars', 0)
-    thresholds = [level[0] for level in levels]
-    level = bisect_right(thresholds, value)
-    maximum = thresholds[-1]
-    current = min(value, maximum)
-    next_at = thresholds[level] if level < len(levels) else maximum
-    header = node(parent, 'program', id=program_id, xp_program_id=program_id if xp else 0,
-                  name=name, name_short=name, description='Earn Gameplay XP in every game.' if xp else
-                  'Earn stars with Starter Moments, missions, collections, an exchange, and Showdown.',
-                  tickets_earned=current, ticket_earned=current, xp_earned=value if xp else 0,
-                  total_program_tickets=maximum, max_program_tickets=maximum, total_tickets=maximum,
-                  xp_to_next_level=next_at - current, current_level=level,
-                  next_level=min(level + 1, len(levels)), percent_complete=100 * current // maximum,
-                  is_complete=int(current == maximum), current_stage=0,
-                  xp_earned_apao34n_=value if xp else current, reward_unlocks_aaaa0aaa_yvx=level,
-                  program_type='XP' if xp else 'STARS', ui_type=0 if xp else 1,
-                  **{TRACK_CURRENCY: CURRENCY_XP if xp else CURRENCY_STARS})
-    if not xp:
-        header.attrib.update(subtitle='Earn Troy Tulowitzki!',
-                             texture_name='ANN_WIDEHALF_PURPLE',
-                             featured_label_rtay_8i_='Earn Troy Tulowitzki!')
-        featured = node(header, 'featured_items')
-        winner = economy.profile_item(node, featured, economy.item_fields(dd, 542004), 1, True)
-        winner.tag = 'featured_item'
-    if not tiers:
-        return header
+    maximum, earned, stats = LEVELS[-1][0], progress.get('xp', 0), progress.get('stats', {})
+    mission_types(dd, node, header, mission_rows(stats))
     stage = node(node(header, 'stages'), 'stage', stage=0, is_unlocked=1)
-    if xp:
-        xp_path_detail(dd, node, header, stage, progress)
-        return header
-    stats = progress.get('stats', {})
-    goals = {}
-    for index, task in enumerate(TASKS[program_id], 1):
-        if task.group not in goals:
-            goals[task.group] = node(stage, 'goals', name=task.group, is_group=1, type_tab=0)
-        task_row(node, goals[task.group], task, index, stats, 'goal')
-    rewards = node(header, 'rewards')
-    for index, (threshold, entries) in enumerate(levels, 1):
-        row = node(rewards, 'reward', level=index, name=' + '.join(reward.name for reward in entries),
-                   tickets_required=threshold, cur_val=current, is_claimed=int(value >= threshold),
-                   no_sell=1, type_id=-1)
-        tier_items(dd, node, row, entries, True)
-        primary = row.find('items/item')
-        extra = row.find('extras/extra')
-        for bonus in row.findall('extras/extra[@label="XP"]'):
-            bonus.set('type_index', '0')
-        row.attrib.update(stage_level_9irt____=str(index), reward_status_aafaaa9agx_5=str(threshold),
-                          status_index=str(int(value >= threshold)),
-                          display_index='3' if primary is not None and extra is not None else
-                          '1' if primary is not None else '2')
-        if primary is not None:
-            row.attrib.update(id=primary.get('id'), type_id=primary.get('type_id'))
-            row.append(deepcopy(primary))
+    group = lambda name: dd_rewards.local_id('group', f'{XP_PATH}:{name}')
+    node(stage, 'goals', id=group('Gameplay XP'), name='Gameplay XP', description=GAMEPLAY_XP_DESCRIPTION,
+         mode_name='All modes', type=0, is_group=0, type_tab=0)
+    groups = {name: node(stage, 'goals', id=group(name), name=name, description=description, type=2, is_group=1,
+                         type_tab=0) for name, description in TASK_GROUPS}
+    for index, task in enumerate(TASKS, 1):
+        task_row(node, groups[task.group], task, index, stats, 'goal')
+    reward_path(dd, node, header, LEVELS, min(earned, maximum),
+                {threshold for threshold, _ in LEVELS if threshold <= earned})
+
+
+def program(dd, node, parent, progress, *, tiers=True):
+    import dd_wheel
+    from dd_programs import tile_progress
+
+    value, maximum = progress.get('xp', 0), LEVELS[-1][0]
+    level, shown = sum(threshold <= value for threshold, _ in LEVELS), min(value, maximum)
+    missions = mission_rows(progress.get('stats', {}))
+    header = node(parent, 'program', id=XP_PATH, xp_program_id=XP_PATH, name=NAME, name_short=NAME,
+                  description='Earn Gameplay XP in every game.', tickets_earned=shown, ticket_earned=shown,
+                  xp_earned=value, total_program_tickets=maximum, max_program_tickets=maximum, total_tickets=maximum,
+                  xp_to_next_level=LEVELS[min(level, len(LEVELS) - 1)][0] - shown, current_level=level,
+                  next_level=min(level + 1, len(LEVELS)), percent_complete=100 * shown // maximum,
+                  is_complete=int(shown == maximum), current_stage=0, xp_earned_apao34n_=f'{value:,}',
+                  num_rewards_redeemed=level, program_type='XP', ui_type=0, show_timer=1,
+                  remaining_time=dd_wheel.seconds_left(), num_missions=len(missions),
+                  num_missions_complete=sum(row.done >= row.target for row in missions),
+                  **{TRACK_CURRENCY: CURRENCY_XP})
+    tile_progress(dd, node, header, LEVELS, value)
+    dd_wheel.show(dd, node, header, XP_PATH, value - maximum, progress.get('bonus_claims', 0))
+    if tiers:
+        detail(dd, node, header, progress)
     return header
 
 
 def reply(dd, node, response, route, params):
     progress = current(dd.state or {})
     if route == 'arena.active_xp_program':
-        node(response, 'program', id=XP_PATH, xp_program_id=XP_PATH)
+        # The bar next to the hub's tabs (dd_TopNav) shows the path's progress.
+        maximum = LEVELS[-1][0]
+        node(response, 'program', id=XP_PATH, xp_program_id=XP_PATH, tickets_earned=min(progress['xp'], maximum),
+             max_tickets=maximum)
         return True
     requested = int(params.get('program_id', 0) or 0)
-    if requested and requested not in PROGRAMS:
+    if requested not in (0, XP_PATH):
         return False
+    stats = progress.get('stats', {})
     if route in ('program.mission_details', 'mission.view_client'):
+        if route == 'program.mission_details':
+            from dd_programs import mission_types
+            mission_types(dd, node, response, mission_rows(stats), detail=int(params.get('mission_type') or -1))
         parent = node(response, 'missions')
-        project = xp_task_row if requested == XP_PATH else task_row
-        for index, task in enumerate(TASKS[requested or STARTER], 1):
-            project(node, parent, task, index, progress.get('stats', {}), 'mission')
+        for index, task in enumerate(TASKS, 1):
+            task_row(node, parent, task, index, stats, 'mission')
     elif route in ('program.view', 'program.overview'):
-        program(dd, node, response, requested or XP_PATH, progress)
-    elif route in ('program.list', 'program.list_filtered', 'program.all_progress'):
-        from dd_programs import list_programs
-
-        def legacy(parent, identifiers):
-            progress = current(dd.state or {})
-            for identifier in identifiers:
-                program(dd, node, parent, identifier, progress, tiers=route == 'program.all_progress')
-
-        return list_programs(dd, node, response, route, params, legacy=legacy)
+        program(dd, node, response, progress)
     elif route == 'program.find_active':
-        for identifier in PROGRAMS:
-            program(dd, node, response, identifier, progress, tiers=False)
+        program(dd, node, response, progress, tiers=False)
+    else:
+        from dd_programs import list_programs, progress_row
+
+        def xp_path(parent):
+            if route != 'program.all_progress':
+                program(dd, node, parent, current(dd.state or {}), tiers=False)
+                return
+            progress_row(node, parent, XP_PATH, NAME, progress.get('xp', 0), LEVELS[-1][0], [
+                (COLLECTIONS.get(task.key, index), row.name, row.done, row.target)
+                for index, (task, row) in enumerate(zip(TASKS, mission_rows(stats)), 1)])
+
+        return list_programs(dd, node, response, route, params, xp_path)
     return True
 
 
-def game_grants(before, after):
-    """Snapshot grants made by this settlement before publishing the new save."""
-    items = []
-    owned = before.get('owned_items', {})
-    locked_before = before.get('no_sell_items', {})
-    locked_after = after.get('no_sell_items', {})
-    for item, total in after.get('owned_items', {}).items():
-        quantity = total - owned.get(item, 0)
-        locked = locked_after.get(item, 0) - locked_before.get(item, 0)
-        for count, no_sell in ((quantity - locked, False), (locked, True)):
-            if count > 0:
-                items.append(dict(id=int(item), count=count, no_sell=no_sell))
-    previous_packs = before.get('packs', {})
-    packs = {identifier: dict(definition) for identifier, definition in after.get('packs', {}).items()
-             if identifier not in previous_packs}
-    return dict(stubs=economy.wallet(after) - economy.wallet(before), items=items, packs=packs)
+# ---- What a game of any mode brings in, for the page after it. The title asks for that page once the game has told its
+# last XP, and for program.all_progress both as it loads a game and on that page.
+def holdings(state):
+    """All that a game can add to, as it is now."""
+    return dict(xp=current(state).get('xp', 0), stubs=economy.wallet(state), packs=set(state.get('packs', {})),
+                items=dict(state.get('owned_items', {})), no_sell=dict(state.get('no_sell_items', {})))
 
 
-def post_game(dd, node, response, receipt, current):
-    snapshot = receipt.get('aligned_progress', current)
-    earned_xp = receipt.get('xp', 0)
-    xp = snapshot.get('xp', 0)
-    tiers = [(index, threshold, reward) for index, (threshold, reward) in enumerate(XP_LEVELS, 1)
-             if xp - earned_xp < threshold <= xp]
-    tier_packs = Counter(reward.value for _, _, reward in tiers if reward.kind == 'pack')
-    tier_item_counts = Counter(reward.value for _, _, reward in tiers if reward.kind in ('card', 'item'))
-    post = node(response, 'post_game', earned_tickets=earned_xp)
+def begin_game(dd):
+    """The title loads a game, or shows the page after one: that page stays as it is, since the reward wheel leads back
+    to it, and what comes in from here on belongs to the next."""
+    if not dd.page_shown:
+        dd.last_game = None
+    dd.page_shown = False
+    dd.before_game, dd.paid_by, dd.owed_xp, dd.game_xp = holdings(dd.state), {}, 0, 0
+
+
+def end_game(dd, mode, game):
+    """A game was reported. `mode` stands beside the rewards that no program or mission paid."""
+    dd.last_game = dict(before=dd.before_game or holdings(dd.state), mode=mode, uuid=game)
+
+
+def gameplay_xp(dd, points):
+    """The XP that the game has counted since it last told, in any mode (profile_state.xp_up). A bad half-inning can
+    cost some: the next ones of that game make up for it, the path never goes back."""
+    owed = dd.owed_xp + points
+    dd.game_xp += points
+    state = dict(dd.state)
+    if owed > 0:
+        advance(state, owed)
+    dd.owed_xp = min(owed, 0)
+    game = dd.last_game
+    receipt = dd.receipt(game['uuid']) if game and 'earnings' not in game else None
+    more = current(state).get('xp', 0) - game['before']['xp'] - receipt.get('xp', 0) if receipt else 0
+    if more:
+        receipt['xp'] = receipt.get('xp', 0) + more             # the box score shows it
+        if game['mode'] == 'Diamond Quest':
+            run = state['diamond_quest']
+            state['diamond_quest'] = dict(run, earned_xp=run.get('earned_xp', 0) + more)
+    if more or owed > 0:
+        dd.save(state)
+
+
+def earnings(dd, game):
+    """What came in since a game began; final once it was asked for."""
+    if 'earnings' not in game:
+        state, before = dd.state, game['before']
+        items = []
+        for item, total in state.get('owned_items', {}).items():
+            had = before['items'].get(item, 0)
+            locked = state.get('no_sell_items', {}).get(item, 0) - before['no_sell'].get(item, 0)
+            for count, no_sell in ((total - had - locked, False), (locked, True)):
+                if count > 0:
+                    items.append(dict(id=int(item), count=count, no_sell=no_sell, source=dd.paid_by.get(item),
+                                      is_new=int(not had and int(item) not in dd.base_owned(state))))
+        game['earnings'] = dict(
+            xp=current(state).get('xp', 0) - before['xp'], gameplay_xp=dd.game_xp,
+            stubs=economy.wallet(state) - before['stubs'], items=items,
+            packs={identifier: dict(pack, source=dd.paid_by.get(identifier))
+                   for identifier, pack in state.get('packs', {}).items() if identifier not in before['packs']})
+    return game['earnings']
+
+
+def label(reward):
+    if reward.kind == 'pack':
+        return economy.PACKS[reward.value].name
+    if reward.kind == 'stubs':
+        return f'{reward.value:,} Stubs'
+    name, series, rank, _ = economy.REWARD_CARDS[reward.value]
+    return f'{rank} {name} ({series})'
+
+
+def level_starts(before, xp):
+    """Where each level begins, from 0, for the bar of the page after a game. The title fills it from `before` to `xp`
+    and tells each new level on the way, but it counts them from the first start above `before` and so misses one: the
+    starts of the levels reached so far move down by one for it."""
+    starts = [0, *(threshold for threshold, _ in LEVELS)]
+    was, now = (bisect_right(starts, value) - 1 for value in (before, xp))
+    if was < now:
+        starts[:now] = starts[1:now + 1] if was > 0 else [before, *starts[1:now]]
+    return starts
+
+
+def post_game(dd, node, response):
+    if dd.last_game is None:                    # a game of another mode, or one that couldn't be read
+        end_game(dd, 'Diamond Dynasty', None)
+    dd.page_shown, game = True, dd.last_game
+    earned, progress = earnings(dd, game), current(dd.state)
+    xp = progress.get('xp', 0)
+    post = node(response, 'post_game', earned_tickets=earned['xp'], earned_stubs=earned['stubs'])
     rewards = node(post, 'rewards')
-    grants = receipt.get('postgame_grants')
-    draw = receipt.get('rookie_reward')
-    if grants is not None:
-        post.set('earned_stubs', str(grants['stubs']))
-        for item in grants['items']:
-            count = item['count']
-            if not item['no_sell']:
-                on_xp_path = min(count, tier_item_counts[item['id']])
-                tier_item_counts[item['id']] -= on_xp_path
-                count -= on_xp_path
-            if not count:
-                continue
-            row = economy.profile_item(node, rewards, economy.item_fields(dd, item['id']),
-                                       count, item['no_sell'])
-            row.tag = 'reward'
-            if draw is not None and item['id'] == draw['item'] and not item['no_sell']:
-                row.set('is_new', str(draw['is_new']))
-        for identifier, definition in grants['packs'].items():
-            product = definition['product']
-            if not definition['no_sell'] and tier_packs[product]:
-                tier_packs[product] -= 1
-                continue
-            economy.pack_row(node, rewards, identifier, definition).tag = 'reward'
-    elif draw is not None:
-        economy.profile_item(node, rewards, economy.item_fields(dd, draw['item']), draw['quantity'],
-                             False, is_new=draw['is_new']).tag = 'reward'
-    header = program(dd, node, post, XP_PATH, snapshot, tiers=False)
-    for index, (threshold, _) in enumerate(XP_LEVELS, 1):
-        node(header, 'reward_data', level=index, tickets_required=threshold)
-    for index, threshold, reward in tiers:
-        row = node(header, 'xp_reward', level=index, name=reward.name, tickets_required=threshold)
+    for item in earned['items']:
+        economy.profile_item(node, rewards, economy.item_fields(dd, item['id']), item['count'], item['no_sell'],
+                             is_new=item['is_new'], source_name=item['source'] or game['mode']).tag = 'reward'
+    for identifier, pack in earned['packs'].items():
+        row = economy.pack_row(node, rewards, identifier, pack)
+        row.tag = 'reward'
+        row.set('source_name', pack['source'] or game['mode'])
+    header = program(dd, node, post, progress, tiers=False)
+    # Past the last level the page fills the wheel's bar too (reward_game.update_xp).
+    header.attrib.update(is_featured_program='True',
+                         just_completed_program=str(xp - earned['xp'] < LEVELS[-1][0] <= xp))
+    for level, start in enumerate(level_starts(xp - earned['gameplay_xp'], xp)):
+        node(header, 'reward_data', level=level, tickets_required=start)
+    # The next levels' rewards, as many as the page has columns for. Without any it says that the path is complete.
+    ahead = [(level, threshold, reward) for level, (threshold, (reward, *_)) in enumerate(LEVELS, 1) if threshold > xp]
+    for level, threshold, reward in ahead[:8]:
+        row = node(header, 'xp_reward', level=level, name=label(reward), tickets_required=threshold)
         if reward.kind == 'stubs':
             node(node(row, 'extra_reward'), 'reward', amount=reward.value, type_index=1, label='Stubs')
         else:

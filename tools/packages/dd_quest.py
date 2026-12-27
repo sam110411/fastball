@@ -10,7 +10,9 @@ from uuid import UUID
 
 import dd_economy
 import dd_moments
-import dd_programs
+import dd_perks
+import dd_packs
+import dd_rewards
 import dd_progression
 
 
@@ -54,48 +56,48 @@ class Quest:
 
 
 # Pipeline's offer pool is local until the choices appear in a recording.
-BALLIN = dd_programs.BALLIN
-SHOW_PACK = dd_programs.SHOW
-MOONSHOT_PACK = dd_programs.DELUXE_OPTIONS[0]
-ALL_STAR_PACK = dd_programs.DELUXE_OPTIONS[3]
-PIPELINE_CHOICES = dd_programs.players('Pipeline', (
+BALLIN = dd_rewards.BALLIN
+SHOW_PACK = dd_rewards.SHOW
+MOONSHOT_PACK = dd_packs.DELUXE_OPTIONS[0]
+ALL_STAR_PACK = dd_packs.DELUXE_OPTIONS[3]
+PIPELINE_CHOICES = dd_rewards.players('Pipeline', (
     ('Aiva Arquette', 98, 'MIA'), ('Cam Caminiti', 99, 'ATL'), ('Carlos Lagrange', 98, 'NYY'),
     ('Charlie Condon', 98, 'COL'), ('Jacob Reimer', 98, 'NYM'), ('Jhonny Level', 98, 'SF'),
 ))
-PIPELINE_PACK = dd_programs.pack(dd_programs.product(
+PIPELINE_PACK = dd_rewards.pack(dd_rewards.product(
     'Pipeline Choice Pack', 'Choose 3 players.', 'CPACK_PIPELINE_CHOOSE3', rounds=((3, PIPELINE_CHOICES),)))
-BRONZE_PACK = dd_programs.pack(dd_programs.product(
+BRONZE_PACK = dd_rewards.pack(dd_rewards.product(
     'Bronze Pack', 'Contains 1 Player', 'PACK_TOPPERS_BRONZE', band=(65, 74)))
-SILVER_PACK = dd_programs.pack(dd_programs.product(
+SILVER_PACK = dd_rewards.pack(dd_rewards.product(
     'Silver Pack', 'Contains 1 Player', 'PACK_TOPPERS_SILVER', band=(75, 79)))
 QUESTS = {quest.id: quest for quest in (
-    Quest(26602, 'Spooky Quest', 0, dd_programs.players('Spooky', (
+    Quest(26602, 'Spooky Quest', 0, dd_rewards.players('Spooky', (
         ('Kerry Wood', 99, 'CHC'), ('Bo Bichette', 99, 'NYM'))), no_sell=True),
-    Quest(26603, 'Eckersley / Springer [local name]', 1, (
-        dd_programs.card('Dennis Eckersley', 'Awards', 99, 'OAK', position='CP'),
-        dd_programs.card('George Springer', 'The Show Classics', 99, 'HOU', position='CF'))),
-    Quest(26604, 'Deluxe Moonshot [local name]', 1, (MOONSHOT_PACK,) * 3),
+    Quest(26603, 'Postseason Quest', 1, (
+        dd_rewards.card('Dennis Eckersley', 'Awards', 99, 'OAK', position='CP'),
+        dd_rewards.card('George Springer', 'The Show Classics', 99, 'HOU', position='CF'))),
+    Quest(26604, 'Moonshot Quest', 1, (MOONSHOT_PACK,) * 3),
     Quest(QUEST_ID, 'Pipeline Quest', 2, (PIPELINE_PACK,) * 2),
-    Quest(26605, 'Deluxe All-Star Game [local name]', 2, (ALL_STAR_PACK,) * 2),
-    Quest(26606, 'Summer [local name]', 2, dd_programs.players('Summer', (
+    Quest(26605, '2026 All-Star Game Quest', 2, (ALL_STAR_PACK,) * 2),
+    Quest(26606, 'Summer Quest', 2, dd_rewards.players('Summer', (
         ('Dick Allen', 95, 'PHI'), ('Gary Sheffield', 95, 'NYY')))),
-    Quest(26607, 'McGriff / Castillo [local name]', 2, dd_programs.players('Vintage', (
+    Quest(26607, 'Vintage Quest', 2, dd_rewards.players('Vintage', (
         ('Fred McGriff', 93, 'ATL'), ('Luis Castillo', 93, 'CIN')))),
-    Quest(26608, 'Damon / Smith [local name]', 3, dd_programs.players('Mural', (
+    Quest(26608, 'Mural Quest', 3, dd_rewards.players('Mural', (
         ('Johnny Damon', 92, 'BOS'), ('Ozzie Smith', 92, 'STL')))),
-    Quest(26609, 'Young / Parker [local name]', 2, dd_programs.players('Cityscapes', (
+    Quest(26609, 'Cityscapes Quest', 2, dd_rewards.players('Cityscapes', (
         ('Michael Young', 91, 'TEX'), ('Dave Parker', 91, 'PIT')))),
-    Quest(26610, 'Egg Vouchers [local name]', 0, tuple(
-        dd_programs.item(f'{color} Egg', texture=f'VOUCHER_EGG_{color.upper()}')
+    Quest(26610, 'Egg Hunt Quest', 0, tuple(
+        dd_rewards.item(f'{color} Egg', texture=f'VOUCHER_EGG_{color.upper()}')
         for color in ('Pink', 'Purple'))),
-    Quest(26618, 'Anderson / Broxton [local name]', 4, (
-        dd_programs.card('Garret Anderson', 'Rookie', 86, 'LAA'),
-        dd_programs.card('Jonathan Broxton', 'All-Star', 86, 'LAD', position='CP')), no_sell=True),
-    Quest(GRICH_QUEST_ID, 'Grich / Musial [local name]', 3,
-          (dd_programs.card('Stan Musial', 'All-Star', 88, 'STL', position='LF'),
-           dd_programs.card('Bob Feller', 'All-Star', 88, 'CLE', position='SP')),
-          (dd_programs.card('Bobby Grich', 'Breakout', 86, 'BAL'),
-           dd_programs.card('Eddie Mathews', 'All-Star', 86, 'ATL'))),
+    Quest(26618, 'Anderson / Broxton Quest', 4, (
+        dd_rewards.card('Garret Anderson', 'Rookie', 86, 'LAA'),
+        dd_rewards.card('Jonathan Broxton', 'All-Star', 86, 'LAD', position='CP')), no_sell=True),
+    Quest(GRICH_QUEST_ID, 'Grich / Musial Quest', 3,
+          (dd_rewards.card('Stan Musial', 'All-Star', 88, 'STL', position='LF'),
+           dd_rewards.card('Bob Feller', 'All-Star', 88, 'CLE', position='SP')),
+          (dd_rewards.card('Bobby Grich', 'Breakout', 86, 'BAL'),
+           dd_rewards.card('Eddie Mathews', 'All-Star', 86, 'ATL'))),
 )}
 
 # Native column masks and dense indexing from the board initializer at 0xe8b240.
@@ -162,29 +164,8 @@ CART_PERK_ID = 26622
 LIFE_LINE_ID = 26627
 NERVE_ID = 26628
 DOWN_BUT_NOT_OUT_ID = 26631
-PERKS = {
-    PERK_ID: ('Oppo-Taco', 'Contact boost on outside pitches'),
-    PULSE_ID: ('Pulse Pounder', 'Increased Pitch Velocity while losing'),
-    LIFE_LINE_ID: ('Life Line', 'Contact boost with runners on base and 2 outs'),
-    DOWN_BUT_NOT_OUT_ID: ('Down But Not Out', 'Exit Velocity while behind in the count'),
-    26632: ('Insider Info', 'Slight Contact boost on inside pitches'),
-    26633: ('Eagle Eye', 'Vision bonus while behind in the count'),
-    26634: ('Rally Time', 'Exit Velocity boost while losing and with two outs'),
-    26635: ('Base Commander', 'Increased Speed while stealing when there are 0 outs'),
-    26636: ('Bunt Cheese', 'Slight Drag Bunt boost with no one on base'),
-    CART_PERK_ID: ('Local Scout', 'A local quest perk.'),
-}
-PERK_ICONS = {
-    PERK_ID: 'oppotaco',
-    PULSE_ID: 'pulsepounder',
-    LIFE_LINE_ID: 'lifeline',
-    DOWN_BUT_NOT_OUT_ID: 'downnotout',
-    26632: 'insiderinfo',
-    26633: 'eagleeye',
-    26634: 'rallytime',
-    26635: 'basecommander',
-    26636: 'buntcheese',
-}
+PERKS = (PERK_ID, PULSE_ID, LIFE_LINE_ID, DOWN_BUT_NOT_OUT_ID, 26632, 26633, 26634, 26635, 26636, CART_PERK_ID)
+PERK_PICTURES = {DOWN_BUT_NOT_OUT_ID: 'downnotout', 26632: 'insiderinfo'}       # the others are named as in Showdown
 YIP_ID = 26613
 TREASURE_ID = 26614
 MOMENT_ID = 26615
@@ -203,9 +184,9 @@ CLEVELAND_MOMENT_ID = 26625
 CLEVELAND_SITUATION_ID = 26626
 BOSS_MOMENT_ID = 26629
 BOSS_SITUATION_ID = 26630
-XBH = (-1, 'XBH', 'Tally 1 extra-base hit (XBH).', 'Tally ', ' extra-base hit')
-RUN = (-2, 'R', 'Score 1 run.', 'Score ', ' run')
-LEAD = (-2, 'R', 'Take the lead before running out of outs.', 'Score ', ' run')
+XBH = (-1, 'XBH', 'Tally 1 extra-base hit (XBH).', 'Tally', 'extra-base hit')
+RUN = (-2, 'R', 'Score 1 run.', 'Score', 'run')
+LEAD = (-2, 'R', 'Take the lead before running out of outs.', 'Score', 'run')
 
 
 @dataclass(frozen=True)
@@ -219,7 +200,7 @@ class Encounter:
     peanuts: int = OPPONENT_PEANUTS
     xp: int = OPPONENT_XP
     stubs: int = OPPONENT_STUBS
-    reward: dd_programs.Reward = BRONZE_PACK
+    reward: dd_rewards.Reward = BRONZE_PACK
     enemy_type: int = 1
     outs: int = 3
 
@@ -314,31 +295,22 @@ def add_perk(run, perk_id):
 
 
 def perk_or_yip(node, parent, tag, item_id=PERK_ID):
-    fields = {}
-    texture = ''
     if tag == 'yip':
-        if item_id == NERVE_ID:
-            name, effect = 'Losing Your Nerve', 'Ludicrously DECREASED Pitch Accuracy'
-            fields.update(games_remaining=1)
-        else:
-            item_id = YIP_ID
-            name, effect = 'Local Nerves', 'A local quest effect.'
+        nerve = item_id == NERVE_ID
+        fields = dict(dd_perks.fields(dd_perks.NERVE), id=item_id if nerve else YIP_ID, type_id=0,
+                      **(dict(games_remaining=1) if nerve else {}))
     else:
-        name, effect = PERKS[item_id]
+        perk = dd_perks.BY_ID[item_id]
         # Native perk cards suppress both badges with -1 rather than ownership counts.
-        fields.update(quantity_tab_index=-1, no_sell=-1)
-        if icon := PERK_ICONS.get(item_id):
-            texture = f'perks_icon_dq_{icon}'
-    return node(parent, tag, id=item_id, type_id=8 if tag == 'perk' else 0, series_id=0, rarity_id=0,
-                quick_sell_value=0, is_discovered=1, name=name, description=effect, texture_name=texture,
-                behavior=0, behavior2=0, strength=0, strength2=0, active_counts=0,
-                active_runner_situation=0, active_score=0, active_score_parameter=0,
-                active_outs=0, active_game_type=0, active_situation=0,
-                active_comparison=0, active_comparison_parameter=0, **fields)
+        fields = dict(dd_perks.fields(perk), quantity_tab_index=-1, no_sell=-1,
+                      texture_name='perks_icon_dq_' + PERK_PICTURES.get(item_id, perk.picture))
+        if tag != 'perk':
+            fields.update(type_id=0)
+    return node(parent, tag, **fields)
 
 
 def reward_spec(dd, reward, locked=False):
-    item = dd_programs.resolve(dd, reward.value) if reward.kind == 'card' else reward.value
+    item = dd_rewards.resolve(dd, reward.value) if reward.kind == 'card' else reward.value
     return reward.kind, item, locked
 
 
@@ -361,7 +333,7 @@ def quest_definition(dd, node, parent, quest, run, *, active_effects=False, rewa
         for reward, count in Counter(tier).items():
             spec = reward_spec(dd, reward, tag == 'rare_card' and quest.no_sell)
             render_reward(dd, node, rewards, tag, spec, count=count)
-    stadium_odds(node, challenge, 'difficulties', odds(quest, run), selector=True)
+    stadium_odds(node, challenge, 'difficulties', quest, odds(quest, run), selector=True)
     teams = node(node(challenge, 'stadiums'), 'teams')
     for (space, (club, stadium_id, name, location)), rare, epic in zip(
             clubs.items(), quest.rare_rewards, quest.epic, strict=True):
@@ -428,6 +400,7 @@ def board(dd, node, response, run):
                is_current_stadium_defeated=int(state['space'] in defeated),
                stadiums_defeated=','.join(map(str, defeated)))
     quest_definition(dd, node, row, quest, run)
+    stadium_odds(node, row, 'difficulties', quest, odds(quest, run))
     perk_or_yip(node, node(row, 'possible_perks'), 'perk', state.get('presentation_perk', PERK_ID))
     if state['yip']:
         perk_or_yip(node, node(row, 'possible_yips'), 'yip')
@@ -553,8 +526,9 @@ def expire_game_penalty(run):
 
 def concessions(node, response, run):
     cart = node(response, 'coachs_cart', peanuts=run['peanuts'])
+    perk = dd_perks.BY_ID[CART_PERK_ID]
     offer = node(cart, 'concession', id=CONCESSION_ID, cost=CONCESSION_COST,
-                 purchased=int(run['purchased']), name='Local Scout', description='A local quest perk.')
+                 purchased=int(run['purchased']), name=perk.name, description=perk.text)
     perk_or_yip(node, offer, 'item', CART_PERK_ID)
 
 
@@ -592,12 +566,15 @@ def adjust_odds(run, modifier):
     run['drop_rate_delta'] += modifier
 
 
-def stadium_odds(node, challenge, tag, rates, *, selector=False):
-    levels = node(challenge, tag)
-    for skill, (name, (rare, epic)) in enumerate(zip(DIFFICULTIES, rates, strict=True), ROOKIE_SKILL):
-        # The native base/rare slots are labeled Rare/Epic in the frontend.
+def stadium_odds(node, parent, tag, quest, rates, *, selector=False):
+    levels = node(parent, tag)
+    for skill, (name, now, first) in enumerate(
+            zip(DIFFICULTIES, rates, ODDS_TABLES[quest.table], strict=True), ROOKIE_SKILL):
+        rare, epic = now
+        # The native base/rare slots are labeled Rare/Epic in the frontend. An arrow beside a rate: 1 is up, 2 down.
+        arrows = [1 if rate > start else 2 if rate < start else 0 for rate, start in zip(now, first)]
         row = node(levels, 'difficulty', id=skill, skill_level=skill, name=name, base_drop_rate=rare,
-                   rare_drop_rate=epic)
+                   rare_drop_rate=epic, base_arrow_display=arrows[0], rare_arrow_display=arrows[1])
         if selector:
             row.attrib.update({SELECTOR_RARE_RATE: str(rare), SELECTOR_EPIC_RATE: str(epic)})
 
@@ -685,7 +662,7 @@ def difficulties(dd, node, response, run, params):
     node(challenge, 'drop_rate_mods', quit_mod=abs(FORFEIT_MOD), win_mod=WIN_MOD, win_bonus_mod=BONUS_WIN_MOD,
          **{ENCOUNTER_BONUS_MOD: BONUS_WIN_MOD})
     if enemy in (1, 2):
-        stadium_odds(node, challenge, 'forfeit_preview', shift_rates(odds(quest, run), FORFEIT_MOD))
+        stadium_odds(node, challenge, 'forfeit_preview', quest, shift_rates(odds(quest, run), FORFEIT_MOD))
     treasure = node(challenge, 'rewards_earned')
     for spec in banked_rewards(run):
         render_reward(dd, node, treasure, 'reward', spec, amount=1)
@@ -726,13 +703,13 @@ def moment_reply(dd, response, route, params, node):
                 continue
             options = json.loads(dd_moments.options(MOMENT_TEAM_ID, situation_id=encounter.situation))
             entry = options['OptionsList'][0]
-            entry['GameplaySetupData'].update(NumInnings=1, HittingDifficulty='1', PitchingDifficulty='1',
+            entry['GameplaySetupData'].update(NumInnings=1, HittingDifficulty='5', PitchingDifficulty='5',
                                               Stadium=str(encounter.club))
             entry['OpponentTeamData']['TeamId'] = encounter.club
             entry['DurationData']['Value'] = encounter.outs
             if mission_id == MOMENT_ID:
                 entry['StartingSituationData'].update(secondBase=7, thirdBase=8)
-            result = json.dumps(dict(stat_binder=0, stat_conditions=[
+            result = dd_moments.title_json(dict(stat_binder=0, stat_conditions=[
                 dict(mode='batting', field=field, condition='>=', value=1, id=index,
                      pre=prefix, post=unit + 's', post_singular=unit)
                 for index, field, _, prefix, unit in encounter.goals
@@ -743,7 +720,7 @@ def moment_reply(dd, response, route, params, node):
                  UnlockCriteriaInitialState=dd_moments.AVAILABLE, UnlockCriteriaType=0,
                  UnlockCriteriaDesc='', UnlockCriteriaDetail='{}', BuyInCostStubs=0, BuyInCostTix=0,
                  WinningCriteriaType=0, WinningCriteriaDetail=result, LosingCriteriaType=0,
-                 LosingCriteriaDetail='{}', PerGameOptions=json.dumps(options), RewardsXp=encounter.xp,
+                 LosingCriteriaDetail='{}', PerGameOptions=dd_moments.title_json(options), RewardsXp=encounter.xp,
                  RewardsStubs=encounter.stubs, RewardsItem=0, RewardsItemQty=0, RewardsTix=0,
                  RewardsItemNoSell='false', NumRepeats=0, Timed='false', TimeText='', ShowBeforeStart='false',
                  UserJerseyTeamId=0, OppJerseyTeamId=encounter.club, UserAbbreviation='LOC',
@@ -762,7 +739,7 @@ def moment_reply(dd, response, route, params, node):
             data = dict(version=1, name=encounter.name, inning=1, inningIsTop=True,
                         scoreCPU=0, scoreUser=0, userIsHome=False, balls=0, strikes=0, outs=0,
                         runnerOnFirst=False, runnerOnSecond=runners, runnerOnThird=runners)
-            node(response, 'Situation', id=situation_id, data=json.dumps(data))
+            node(response, 'Situation', id=situation_id, data=dd_moments.title_json(data))
     elif route == 'singles_mission.view_teams':
         run = saved.get('diamond_quest') or {}
         if (run.get('space') == BOSS_SPACE and run.get('opponents', {}).get(str(BOSS_SPACE)) == 'offered'
@@ -771,23 +748,27 @@ def moment_reply(dd, response, route, params, node):
         dd.view_team(response, team_overrides={'id': MOMENT_TEAM_ID, 'use_dh': 'true', 'jersey_team_id': 0})
     else:
         won, data = record_moment(dd, params)
-        return_state = dd_moments.COMPLETE if won else 0
-        node(response, 'SinglesMissionProgress', state=return_state, games_completed=int(won),
-             data=json.dumps(data), result_bzyyv77=0)
+        dd_progression.end_game(dd, 'Diamond Quest', str(params['game_uuid']))
+        dd_moments.result(node, response, won, data)
 
 
-def boss_roster(dd, response, club):
+def boss_squad(dd, club):
+    """The cards and squad that the club plays the run's last game with, its boss as the starter, or None."""
     run = dd.state.get('diamond_quest') or {}
     if (club != CLEVELAND or run.get('status') != 'active' or run.get('space') != BOSS_SPACE
             or not run.get('boss_roster_armed')):
-        return False
-    item = dd_programs.resolve(dd, QUESTS[GRICH_QUEST_ID].epic[1].value)
+        return None
+    item = dd_rewards.resolve(dd, QUESTS[GRICH_QUEST_ID].epic[1].value)
     if item not in dd.cards:
-        return False
+        return None
     _, cards, squad = dd.clubs[club]
-    starters = [item, *squad['starters'][1:]]
-    dd.view_team(response, club, cards_override=cards | {item: dd.cards[item]},
-                 squad_override=dict(squad, starters=starters))
+    return cards | {item: dd.cards[item]}, dict(squad, starters=[item, *squad['starters'][1:]])
+
+
+def boss_roster(dd, response, club):
+    if (boss := boss_squad(dd, club)) is None:
+        return False
+    dd.view_team(response, club, cards_override=boss[0], squad_override=boss[1])
     return True
 
 
@@ -824,7 +805,6 @@ def record_moment(dd, params):
             run['odds'] = previous
         run['opponents'][key] = 'offered'
     state = deepcopy(dd.state)
-    xp = 0
     expire_game_penalty(run)
     run.pop('boss_roster_armed', None)
     if won:
@@ -839,15 +819,14 @@ def record_moment(dd, params):
         if encounter.stubs:
             state['solo_stubs'] = state.get('solo_stubs', 0) + encounter.stubs
             run['earned_stubs'] = run.get('earned_stubs', 0) + encounter.stubs
-        xp = dd_progression.advance(state, encounter.xp) if encounter.xp else 0
-        run['earned_xp'] = run.get('earned_xp', 0) + xp
+        dd_progression.advance(state, encounter.xp)
     elif outcome == 'FINISHED':
         run['opponents'][key] = 'lost'
     else:
         forfeit_opponent(run)
     state.setdefault('diamond_quest_moment_receipts', {})[game_uuid] = dict(
-        won=won, mission=mission, digest=digest, xp=xp, aligned_progress=dd_progression.current(state))
-    state.update(diamond_quest=run, diamond_quest_peanuts=run['peanuts'], last_cpu_game=game_uuid)
+        won=won, mission=mission, digest=digest)
+    state.update(diamond_quest=run, diamond_quest_peanuts=run['peanuts'])
     dd.save(state)
     return won, data
 
@@ -856,16 +835,21 @@ def report_receipt(state, game_uuid):
     return state.get('diamond_quest_receipts', {}).get(game_uuid)
 
 
-def reported_skill(report, fallback):
-    names = {name.rstrip('.').casefold(): skill
-             for skill, name in enumerate(DIFFICULTIES, ROOKIE_SKILL)}
+def reported_skills(report, fallback):
+    """The hitting and the pitching difficulty in a game's log, which names one alone when they are the same."""
+    letters = lambda name: name.casefold().replace('.', '').strip()                                 # noqa: E731
+    names = {letters(name): skill for skill, name in enumerate(DIFFICULTIES, ROOKIE_SKILL)}
+    found = {}
     for line in report.get('log', '').split('^n^'):
         header, sep, value = line.partition(' Difficulty is ')
-        if sep and header in ('Hitting', 'Pitching'):
-            skill = names.get(value.strip().rstrip('.').casefold())
-            if skill is not None:
-                return skill
-    return fallback
+        if sep and letters(value) in names:
+            found[header] = names[letters(value)]
+    hitting = found.get('Hitting', found.get('Pitching', fallback))
+    return hitting, found.get('Pitching', hitting)
+
+
+def reported_skill(report, fallback):
+    return reported_skills(report, fallback)[0]
 
 
 def record_result(dd, report, digest, account_id, account_name, created_at, team_id):
@@ -937,12 +921,7 @@ def record_result(dd, report, digest, account_id, account_name, created_at, team
     state = deepcopy(dd.state)
     state.update(diamond_quest=run, diamond_quest_peanuts=run['peanuts'])
     state.setdefault('diamond_quest_receipts', {})[game_uuid] = receipt
-    state['last_cpu_game'] = game_uuid
-    before_xp = dd_progression.current(state)['xp']
     dd_progression.record_game(state, report, local_side, mode='Diamond Quest', dd=dd)
-    receipt['aligned_progress'] = dd_progression.current(state)
-    receipt['xp'] = receipt['aligned_progress']['xp'] - before_xp
-    run['earned_xp'] = run.get('earned_xp', 0) + receipt['xp']
     dd.save(state)
     return 'accepted'
 
@@ -950,7 +929,7 @@ def record_result(dd, report, digest, account_id, account_name, created_at, team
 def render_reward(dd, node, parent, tag, spec, *, count=1, owned_id=None, **attrs):
     kind, item, locked = spec
     if kind == 'pack':
-        face = dd_programs.blank_pack(dd, node, parent, item, count=count, no_sell=locked)
+        face = dd_rewards.blank_pack(dd, node, parent, item, count=count, no_sell=locked)
         if owned_id is not None:
             face.set('id', str(owned_id))
             face.set('item_id', str(owned_id))
@@ -975,16 +954,19 @@ def reward_breakdown(dd, node, response, quest, run):
     goals = node(challenge, 'goals')
     keeps_rewards = run is not None and run['status'] in ('active', 'finished')
     if run is not None:
-        challenge.attrib.update(earned_peanuts=str(run.get('earned_peanuts', 0)),
-                                earned_xp=str(run.get('earned_xp', 0)),
-                                earned_stubs=str(run.get('earned_stubs', 0)),
-                                uncover_progress=str(discovered(run)),
+        # The rewards screen draws "EARNED" from peanuts, xp and stubs.
+        for name in ('peanuts', 'xp', 'stubs'):
+            earned = str(run.get(f'earned_{name}', 0))
+            challenge.attrib.update({name: earned, f'earned_{name}': earned})
+        challenge.attrib.update(uncover_progress=str(discovered(run)),
                                 treasure_count=str(int(run['treasure']) + len(banked_rewards(run))))
     for space in stadiums(quest):
         won = keeps_rewards and space in run['stadiums_defeated']
-        render_reward(dd, node, goals, 'goal', reward_spec(dd, SHOW_PACK), id=space, complete=int(won))
-    node(goals, 'goal', id=TREASURE_ID, name='Extract the local treasure',
-         complete=int(keeps_rewards and run['treasure']), stubs=TREASURE_STUBS, xp=0, item_id=0)
+        render_reward(dd, node, goals, 'goal', reward_spec(dd, SHOW_PACK), id=space, complete=int(won),
+                      is_complete=int(won))
+    found = int(keeps_rewards and run['treasure'])
+    node(goals, 'goal', id=TREASURE_ID, name='Extract the treasure', complete=found, is_complete=found,
+         stubs=TREASURE_STUBS, xp=0, item_id=0)
     earned = node(challenge, 'rewards_earned')
     if run is not None and run['status'] == 'active':
         for spec in banked_rewards(run):
@@ -996,7 +978,7 @@ def reward_breakdown(dd, node, response, quest, run):
         for owned, product in extraction.get('packs', ()):  # Existing extraction receipts.
             render_reward(dd, node, earned, 'reward', ('pack', product, False), owned_id=owned, amount=1)
         if extraction['stubs']:
-            node(earned, 'reward', id=TREASURE_ID, name='Local treasure', stubs=extraction['stubs'],
+            node(earned, 'reward', id=TREASURE_ID, name='Treasure', stubs=extraction['stubs'],
                  amount=extraction['stubs'], xp=0, item_id=0)
 
 
@@ -1077,8 +1059,8 @@ def reply(dd, response, route, params, node):
             if selected_club in (-1, *(stadium[0] for stadium in stadiums(quest).values())):
                 run = saved if saved is not None and saved['challenge_id'] == quest.id else parked.get(str(quest.id))
                 quest_definition(dd, node, challenges, quest, run)
-        filters = node(response, 'team_filters')
-        for club, name in clubs.items():
+        filters = node(response, 'team_filters', selected_filter=clubs.get(selected_club, 'All Teams'))
+        for club, name in ((-1, 'All Teams'), *clubs.items()):
             node(filters, 'team', id=club, name=name)
         return True
     if method == 'view':

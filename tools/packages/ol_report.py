@@ -1,11 +1,13 @@
 """The v12 game report a finished CPU game uploads (game_data blob of mlb_game.create and raids.update_progress).
 
-Taken unchanged from show26-pc's server/olserver.py (ChronoRixun/show26-pc, MIT), where it was read from the PS5 copy
+Taken from show26-pc's server/olserver.py (ChronoRixun/show26-pc, MIT), where it was read from the PS5 copy
 (PPSA30630 01.018.000). The Switch 1.0.20 report is expected to be the same; a report that does not fit is logged and
 left out of Diamond Dynasty's progress, as there.
 """
 import re
 import struct
+
+from dd_growth import BATTING_ROW, PITCHING_ROW, STAT_NAMES
 
 INNING_HEADER = re.compile(r'(?:\^c\d+\^)?Inning (\d+):(?:\^c\d+\^)?')
 BATTING_HEADER = re.compile(r'(?:^|\^n\^)[^^\r\n]+? batting\.\s')
@@ -103,7 +105,6 @@ def decode_cpu_report(data):
     reader.take(26 * 4)
     log = reader.string(check_length=True)
     line_score = cpu_line_score(log, totals, outcome, scheduled) if game_type == 'ARENA' and sub_mode in (3, 6, 7, 8, 9) else {}
-    from dd_programs import decode_game_card_stats
     trailing_bytes = reader.left()
     card_stats = decode_game_card_stats(reader, teams, aggregates)
     return dict(version=12, game_type=game_type, outcome=outcome, game_uuid=game_uuid,
@@ -144,3 +145,107 @@ def cpu_line_score(log, totals, outcome, scheduled):
         raise ValueError('finished CPU line score disagrees with aggregate or game length')
     return scores
 
+
+# Version 12 keeps the Show 23 display boxes and compact stats. Its game
+# metadata adds 10 fixed bytes and two strings; its card header adds one byte.
+BATTING_FIELDS = {'hits': 5, 'total_bases': 11, 'home_runs': 24, 'doubles': 22, 'triples': 23,
+                  'rbi': 9, 'runs': 8, 'walks': 36, 'stolen_bases': 44, 'plate_appearances': 13}
+BATTING_AGGREGATE = {'hits': 0, 'total_bases': 2, 'home_runs': 3, 'doubles': 4, 'triples': 5,
+                     'rbi': 6, 'runs': 7, 'walks': 8, 'stolen_bases': 13}
+PITCHING_FIELDS = {'pitching_outs': 19, 'strikeouts': 12, 'wins': 29, 'pitched': 22}
+
+
+def box_count(reader, limit=64):
+    size = reader.u32()
+    if size > limit:
+        raise ValueError('oversized game stat vector')
+    return size
+
+
+def discard_stat_array(reader, size):
+    if reader.u8() != size:
+        raise ValueError('unexpected count in game stat array')
+    reader.take(4 * size)
+
+
+def skip_stat_box(reader):
+    reader.string(check_length=True)
+    reader.take(12)
+    for _ in range(3):
+        discard_stat_array(reader, 9)
+    for _ in range(box_count(reader)):
+        reader.string(check_length=True)
+        reader.take(25 * 4)
+    reader.take(24)
+    for _ in range(2):
+        for _ in range(box_count(reader)):
+            reader.string(check_length=True)
+    for _ in range(box_count(reader)):
+        reader.string(check_length=True)
+        reader.string(check_length=True)
+        reader.take(18 * 4)
+    reader.string(check_length=True)
+    reader.take(20)
+    for _ in range(box_count(reader)):
+        reader.string(check_length=True)
+        reader.string(check_length=True)
+
+
+def decode_game_card_stats(reader, teams, aggregates):
+    """Read optional v12 player rows and reconcile supported lanes with the team report."""
+    if not 0 < reader.left() <= 1 << 20:
+        return {}
+    try:
+        for _ in teams:
+            reader.take(8)
+            for size in (5, 7):
+                discard_stat_array(reader, size)
+            reader.take(4)
+        for _ in range(3):
+            reader.string(check_length=True)
+            reader.take(12)
+        for _ in teams:
+            skip_stat_box(reader)
+        reader.take(49)
+        for _ in range(2):
+            reader.string(check_length=True)
+        result = {}
+        for side, team_id in teams.items():
+            cards, rows = {}, {}
+            count = box_count(reader)
+            for _ in range(count):
+                item_id, _, declared, lookup = struct.unpack('<iiQi', reader.take(20))
+                if item_id <= 0 or item_id != lookup or declared != team_id or item_id in cards:
+                    raise ValueError('ambiguous game stat card or team')
+                reader.take(36)
+                reader.string(check_length=True)
+                batting = struct.unpack('<17h29B', reader.take(63))
+                pitching = struct.unpack('<22h22B', reader.take(66))
+                reader.string(check_length=True)
+                cards[item_id] = {key: batting[index] for key, index in BATTING_FIELDS.items()}
+                cards[item_id].update({key: pitching[index] for key, index in PITCHING_FIELDS.items()})
+                rows[item_id] = dict(zip(BATTING_ROW + PITCHING_ROW, batting + pitching))
+            if not cards:
+                raise ValueError('missing player stat vector')
+            other = 'away' if side == 'home' else 'home'
+            expected = {key: aggregates[side][index] for key, index in BATTING_AGGREGATE.items()}
+            expected.update(pitching_outs=aggregates[side][15], strikeouts=aggregates[other][12])
+            for key, target in expected.items():
+                counts = [line[key] for line in cards.values()]
+                if min(counts) < 0 or sum(counts) != target:
+                    for line in cards.values():
+                        line.pop(key)
+            if (aggregates[side][7] <= aggregates[other][7]
+                    or sum(line['wins'] for line in cards.values()) != 1
+                    or any(line['wins'] not in (0, 1) or line['wins'] and line['pitched'] != 1
+                           for line in cards.values())):
+                for line in cards.values():
+                    line.pop('wins')
+            for item_id, line in cards.items():
+                dropped = {STAT_NAMES.get(key, key) for key in (*BATTING_FIELDS, *PITCHING_FIELDS) if key not in line}
+                line['saves'] = rows[item_id]['pitching_saves']
+                line['stats'] = {name: value for name, value in rows[item_id].items() if value and name not in dropped}
+            result[side] = cards
+        return {} if reader.left() else result
+    except (ValueError, struct.error):
+        return {}

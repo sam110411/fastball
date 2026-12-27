@@ -1,402 +1,394 @@
-"""Main-menu Moments routes, club loan rosters, and first-clear rewards."""
+"""The Moments of the programs and of Team Affinity: their menu, the two teams, how they start and what they pay.
+
+The title asks for everything by number. A Moment's is its program's times a hundred and its place there (dd_programs'
+moment_id), its set's the same with a zero, and its two teams have ten times the Moment's, and one or two. Nobody's own
+squad plays, except against the All-Time Teams: the user gets the card's club, or the country, with the card in it.
+"""
 
 import hashlib
 import json
 import uuid
-from collections import defaultdict
 from copy import deepcopy
 from dataclasses import dataclass
 
-import dd_affinity
-import dd_economy
-import dd_moments
-import dd_programs
-from dd_moments_entries import CATEGORIES
+import dd_affinity as affinity
+import dd_cosmetics as cosmetics
+import dd_economy as economy
+import dd_moments as moments
+import dd_programs as programs
+import dd_storylines as storylines
+import dd_wbc as wbc
+from dd_growth import SKILL_NAMES
+from dd_packs import WBC_UNIFORM_KITS
+from dd_progression import end_game
+from dd_rewards import card_index, normalized, resolve
 
-
-LEDGER = 'main_menu_moments'
-TEXTURE = dd_moments.TEXTURE
-EGG_BONUS = 150
-TEAM_ID = 10001
-AVAILABLE, COMPLETE = dd_moments.AVAILABLE, dd_moments.COMPLETE
-# GameplaySetupData reads native skill IDs (Rookie, Veteran, All-Star).
-SKILLS = (4, 5, 6)
-
-
-@dataclass(frozen=True)
-class Drill:
-    title: str
-    description: str
-    wins: tuple
-    mode: str = 'batting'
-    limits: tuple = ()
-    length: int = 9
-    inning: int = 3
-    outs: int = 0
-    user_score: int = 1
-    cpu_score: int = 1
-    balls: int = 0
-    strikes: int = 0
-    bases: tuple = ()
-    team_criteria: bool = False
-    duration: str = 'outs'
-
-
-DRILLS = {
-    'single': Drill('Make the count work', 'Start ahead 2–1 and get a hit in one trip to the plate.',
-                    (('H', 1),), length=1, inning=4, balls=2, strikes=1, duration='plate_appearances'),
-    'reach': Drill('Extend the inning', 'Work your way aboard twice and give the lineup more chances.',
-                   (('OB', 2),), length=18, inning=2),
-    'contact': Drill('Two clean knocks', 'Find an opening in the defense on two trips to the plate.',
-                     (('H', 2),), length=18, inning=2),
-    'gap': Drill('Find the alley', 'Drive a fair ball through a gap and take the extra base.',
-                 (('XBH', 1),), length=3, duration='plate_appearances'),
-    'drive': Drill('Bring the runner in', 'Start with a runner on second. Bring a runner home with a hit.',
-                   (('H', 1), ('RBI', 1)), length=1, inning=5, bases=(2,), duration='plate_appearances'),
-    'power': Drill('Three bags', 'Collect three total bases before the end of the session.',
-                   (('TB', 3),), length=15, inning=2),
-    'blast': Drill('Clear the seats twice', 'Find two pitches you can hit out of the park.',
-                   (('HR', 2),), length=27, inning=1),
-    'steal': Drill('Take second', 'Get aboard and steal a base. The first caught stealing ends the drill.',
-                   (('SB', 1),), limits=(('CS', 1),), length=27, inning=1),
-    'cycle': Drill('Cover the corners', 'Collect three hits, including a double and a triple.',
-                   (('H', 3), ('2B', 1), ('3B', 1)), length=27, inning=1),
-    'rally': Drill('Make the most of two on', 'Start with two runners aboard and push two runs across.',
-                   (('RUNS', 2),), length=3, inning=7, bases=(1, 2), team_criteria=True),
-    'surge': Drill('Keep the line moving', 'Put three runs on the board this inning.',
-                   (('RUNS', 3),), length=3, inning=5, bases=(1,), team_criteria=True),
-    'pressure': Drill('Four across', 'Score four times in the inning with a runner already in scoring position.',
-                      (('RUNS', 4),), length=3, inning=6, bases=(2,), team_criteria=True),
-    'escape': Drill('Hold the lead', 'Protect a one-run lead with the tying run on second. Punch out a batter.',
-                    (('K', 1),), mode='pitching', limits=(('RUNS', 1),), length=2,
-                    inning=8, outs=1, user_score=2, bases=(2,)),
-    'strike': Drill('Two punchouts', 'Get two strikeouts from a bases-empty start in the seventh.',
-                    (('K', 2),), mode='pitching', limits=(('RUNS', 1),), length=3,
-                    inning=7, user_score=2),
-    'bridge': Drill('Cover two frames', 'Get six outs while keeping the opponent to one run or fewer.',
-                    (('IP', 2),), mode='pitching', limits=(('RUNS', 2),), length=6,
-                    inning=5, user_score=3),
-    'clamp': Drill('Close a clean frame', 'Finish a full inning with two strikeouts and no free passes.',
-                   (('IP', 1), ('K', 2)), mode='pitching', limits=(('RUNS', 1), ('BB', 1), ('HBP', 1)),
-                   length=3, inning=8, user_score=2),
-    'comeback': Drill('Erase a one-run deficit', 'Take over in the second inning, down by one in a three-inning game.',
-                      (('WIN', 1),), mode='game', length=3, inning=2, user_score=0),
-    'series': Drill('Win the short set', 'Play a three-inning game from a scoreless start.',
-                    (('WIN', 1),), mode='game', length=3, inning=1, user_score=0, cpu_score=0),
-    'final': Drill('Win over six', 'Play a six-inning game from a scoreless start.',
-                   (('WIN', 1),), mode='game', length=6, inning=1, user_score=0, cpu_score=0),
-}
-
-STAT_NAMES = {
-    'H': 'hit', 'XBH': 'extra-base hit', 'RBI': 'RBI', 'TB': 'total base', 'OB': 'time on base',
-    'HR': 'home run', 'SB': 'stolen base', 'CS': 'caught stealing', '2B': 'double', '3B': 'triple',
-    'RUNS': 'run', 'K': 'strikeout', 'IP': 'inning pitched', 'BB': 'walk', 'HBP': 'hit batter', 'WIN': 'win',
-}
+GROUPS = {              # the kind of program: number, name, picture, SDS's
+    programs.THEMED: (26701, 'Themed Programs', 'MOM_THEMED_MENU_BKG'),
+    programs.SPOTLIGHT: (26703, 'Spotlight Programs', 'MOM_SPOTLIGHT_BKG'),
+    programs.PLAYER: (26702, 'Player Programs', 'MOM_PLAYER_MENU_BKG'),
+    affinity.AFFINITY: (26704, 'Team Affinity', 'MOM_TEAMAFFINITY_BKG')}
+SET_NAMES = {'WBC Pool A': 'World Baseball Classic Pool A', 'All-Time Teams EXTREME': 'All-Time Teams Extreme',
+             'Joshua Báez Program': 'Pipeline Joshua Báez'}
+PARKS = {               # what a program's name or a Moment's text says of the park
+    'Field of Dreams': 'FIELD_OF_DREAMS', 'Old Yankee': 'YANKEE_STADIUM_OLD', 'Shea Stadium': 'SHEA_STADIUM',
+    'Metrodome': 'HUBERT_H_HUMPHREY', 'Old Miami': 'OLD_MIAMI', 'Old Atlanta': 'OLD_ATLANTA', 'Old Texas': 'OLD_TEXAS'}
+COUNTRIES = {country.name: number for number, country in enumerate(wbc.COUNTRIES, 1)}
+KITS = {club: kit for _, _, club, kit in WBC_UNIFORM_KITS}
+RECEIPTS = 20           # results kept to not count one twice
+LOCKED = 1
 
 
 @dataclass(frozen=True)
-class Entry:
-    id: int
-    set_id: int
-    group_id: int
-    order: int
-    team: int
-    opponent: int
-    drill: str
-    featured: str
-    skill: int
+class Moment:
+    program: object
+    task: object
+    number: int
+    set: int
+    set_name: str
+    group: tuple
+    picture: str
 
     @property
-    def team_id(self):
-        return self.id + 2000
+    def scene(self):
+        return self.task.scene
 
     @property
-    def situation_id(self):
-        return self.id + 1000
-
-    @property
-    def stubs(self):
-        return (25, 40, 65)[self.skill]
+    def rival(self):
+        """The number of the club that the other team is, or is made from; a country has none."""
+        name = self.scene.rivals[0]
+        return None if name in COUNTRIES else {'AL': 0, 'NL': 15, 'MLB': 0}.get(name, affinity.CLUB_IDS.get(name))
 
 
-@dataclass(frozen=True)
-class Set:
-    id: int
-    group_id: int
-    name: str
-    order: int
-    entries: tuple
+def build():
+    for program in programs.PROGRAMS.values():
+        if program.group not in GROUPS:
+            continue
+        group = GROUPS[program.group]
+        name = f'{program.short} Program' if program.group == programs.PLAYER else program.short
+        for task in program.tasks:
+            if task.scene:
+                yield Moment(program, task, programs.moment_id(program, task), program.id * 100,
+                             SET_NAMES.get(name, name), group, program.picture or group[2])
+    group = GROUPS[affinity.AFFINITY]
+    for role, kind in enumerate(('Hitters', 'Pitchers')):
+        for program in affinity.TRACKS:
+            division = program.club // 5
+            task = [task for task in program.tasks if task.scene][role]
+            yield Moment(program, task, programs.moment_id(program, task), 27000 + division * 2 + role,
+                         f'Team Affinity: Jolt {kind} - {affinity.DIVISION_KEYS[division]}', group, group[2])
 
 
-@dataclass(frozen=True)
-class Group:
-    id: int
-    order: int
-    name: str
-    description: str
-    sets: tuple
+MOMENTS = {moment.number: moment for moment in build()}
+SETS = {}
+for made in MOMENTS.values():
+    SETS.setdefault(made.set, []).append(made)
+TEAMS = {number * 10 + side: number for number in MOMENTS for side in (1, 2)}
 
 
-def build_catalogue():
-    groups = []
-    slot = 0
-    overflow = 900
-    for category_index, (name, description, definitions) in enumerate(CATEGORIES):
-        group_id = 36000 + category_index
-        sets = []
-        for set_index, (set_name, specs) in enumerate(definitions):
-            set_id = 36100 + slot
-            # Keep separate space for the many club fixtures in All-Time Teams.
-            first_entry = (0, 8)[slot] if slot < 2 else 48 + (slot - 2) * 8
-            capacity = 40 if slot == 1 else 8
-            # Larger sets can extend into the range reserved after the regular slots.
-            extras = max(0, len(specs) - capacity)
-            offsets = (*range(first_entry, first_entry + min(len(specs), capacity)),
-                       *range(overflow, overflow + extras))
-            overflow += extras
-            entries = []
-            for order, (offset, (club, opponent, drill, *featured)) in enumerate(zip(offsets, specs, strict=True)):
-                skill = (0 if set_name == 'Starter' or set_name == 'Pipeline Joshua Báez' else
-                         2 if set_name in ('All-Time Teams Extreme', 'Pack Palooza')
-                         or drill in ('final', 'series', 'surge', 'pressure')
-                         or set_name == 'April Spotlight Drop 3' and drill == 'blast' else 1)
-                entries.append(Entry(36300 + offset, set_id, group_id, order, dd_affinity.CLUB_IDS[club],
-                                     dd_affinity.CLUB_IDS[opponent], drill, featured[0] if featured else '', skill))
-            sets.append(Set(set_id, group_id, set_name, set_index, tuple(entries)))
-            slot += 1
-        groups.append(Group(group_id, category_index, name, description, tuple(sets)))
-    return {group.id: group for group in groups}
-
-
-GROUPS = build_catalogue()
-SETS = {series.id: series for group in GROUPS.values() for series in group.sets}
-ENTRIES = {entry.id: entry for series in SETS.values() for entry in series.entries}
-TEAMS = {entry.team_id: entry for entry in ENTRIES.values()}
-SITUATIONS = {entry.situation_id: entry for entry in ENTRIES.values()}
-
-
-def requested(params, *names):
-    raw = next((params[name] for name in names if name in params), '')
-    items = raw if isinstance(raw, (list, tuple)) else str(raw).split(',')
-    return dict.fromkeys(int(value) for item in items if (value := str(item).strip()).isdecimal())
-
-
-def ledger(dd):
-    return (dd.state or {}).get(LEDGER, {})
-
-
-def pending(dd):
-    return ENTRIES.get(ledger(dd).get('pending'))
-
-
-def featured_card(dd, entry):
-    if entry.team not in dd.clubs or entry.opponent not in dd.clubs:
+# ---- who plays -------------------------------------------------------------------------------------------------------
+def actor(dd, scene):
+    """The card that the user plays as; without it on the card list his best one for the job. None: a whole team."""
+    if scene.actor is None:
         return None
-    drill = DRILLS[entry.drill]
-    if drill.team_criteria or drill.mode == 'game':
-        return None
-
-    if not hasattr(dd, '_local_moment_names'):
-        index = defaultdict(list)
-        for card in dd.cards.values():
-            name = card.imported['name'] if card.imported else f'{card.first} {card.last}'
-            index[dd_programs.normalized(name)].append(card)
-        dd._local_moment_names = index
-    pitcher = drill.mode == 'pitching'
-    if entry.featured:
-        matches = [card for card in dd._local_moment_names[dd_programs.normalized(entry.featured)]
-                   if (card.position == 0) == pitcher]
-        if matches:
-            return max(matches, key=lambda card: (
-                card.team == entry.team,
-                entry.group_id == 36003 and (card.imported or {}).get('series') == 'Jolt',
-                card.rank, -card.item))
-    _, cards, squad = dd.clubs[entry.team]
-    pool = squad['starters'] if pitcher else [item for item, _ in squad['lineup']]
-    return max((cards[item] for item in pool if cards[item].team == entry.team),
-               key=lambda card: (card.rank, -card.item), default=None)
+    card = dd.cards.get(resolve(dd, scene.actor))
+    if card is None:
+        pitcher = programs.goal_mode(scene) == 'pitching'
+        key = normalized(scene.actor.name)
+        others = [card for card in (*card_index(dd).get(key, ()), *dd.reward_roster.get(key, ()))
+                  if (card.position == 0) == pitcher]
+        card = max(others, key=lambda card: (card.rank, card.item), default=None)
+    return card
 
 
-def available(dd, entry, actor):
-    drill = DRILLS[entry.drill]
-    return (entry.team in dd.clubs and entry.opponent in dd.clubs
-            and (actor is not None or drill.team_criteria or drill.mode == 'game'))
+def home(dd, moment):
+    """The number of the user's club, or the country's name; the rival's where his own squad plays."""
+    scene = moment.scene
+    if scene.club in COUNTRIES:
+        return scene.club
+    if scene.club:
+        return affinity.CLUB_IDS[scene.club]
+    card = actor(dd, scene)
+    return card.team if card and card.team in dd.clubs else moment.rival
 
 
-def card_name(card):
-    return card.imported['name'] if card.imported else f'{card.first} {card.last}'
+def roster(dd, team):
+    """(cards, squad) of a club or country, to be changed."""
+    cards, squad = wbc.squads(dd)[COUNTRIES[team]] if team in COUNTRIES else dd.clubs[team][1:]
+    return dict(cards), deepcopy(squad)
 
 
-def options(entry):
-    drill = DRILLS[entry.drill]
-    data = json.loads(dd_moments.options(entry.team_id, situation_id=entry.situation_id))
-    game = data['OptionsList'][0]
-    skill = str(SKILLS[entry.skill])
-    game['OpponentTeamData']['TeamId'] = entry.opponent
-    game['GameplaySetupData'].update(HittingDifficulty=skill, PitchingDifficulty=skill,
-                                     NumInnings=drill.length if drill.mode == 'game' else 9,
-                                     Stadium=str(entry.team))
-    for base in drill.bases:
-        game['StartingSituationData'][('firstBase', 'secondBase', 'thirdBase')[base - 1]] = base
-    game['DurationData'] = dict(Type='innings' if drill.mode == 'game' else drill.duration, Value=drill.length)
-    return json.dumps(data)
-
-
-def criteria(drill, conditions, player_id, *, losing=False):
-    return json.dumps(dict(stat_binder=0, stat_conditions=[
-        dict(mode=drill.mode, field='R' if drill.mode == 'batting' and field == 'RUNS' else field,
-             condition='>=', value=amount, id=player_id,
-             pre='Avoid ' if losing else 'Record ', post=f' {STAT_NAMES[field]}s',
-             post_singular=f' {STAT_NAMES[field]}')
-        for field, amount in conditions
-    ]))
-
-
-def mission_info(dd, node, parent, entry):
-    drill = DRILLS[entry.drill]
-    actor = featured_card(dd, entry)
-    enabled = available(dd, entry, actor)
-    name = f'{drill.title} vs {dd_affinity.CLUBS[entry.opponent].abbreviation}'
-    if actor:
-        identity = card_name(actor)
-        name = f'{identity}: {name}'
-        if entry.featured and dd_programs.normalized(identity) != dd_programs.normalized(entry.featured):
-            label = f'{identity} is your {dd_affinity.CLUBS[entry.team].name} loan for this drill.'
-        else:
-            label = f'Play as {identity}.'
-    else:
-        label = f'Play as the {dd_affinity.CLUBS[entry.team].name}.'
-    state = COMPLETE if entry.id in ledger(dd).get('complete', ()) else AVAILABLE if enabled else 1
-    node(parent, 'SinglesMission', Id=entry.id, GroupId=entry.group_id, SetsId=entry.set_id,
-         Name=name, Description=f'{label} {drill.description}', Large_Texture=TEXTURE,
-         Order=entry.order, StartDate=0, EndDate=0, Timed='false', TimeText='', Repeatable='true',
-         NumGames=1, RewardsXp=0, RewardsStubs=entry.stubs, RewardsItem=0, UnlockCriteriaInitialState=state,
-         UnlockCriteriaType=0, UnlockCriteriaDesc='', UnlockCriteriaDetail='{}', WinningCriteriaType=0,
-         WinningCriteriaDetail=criteria(drill, drill.wins, actor.item if actor else -1),
-         LosingCriteriaType=0, LosingCriteriaDetail=criteria(drill, drill.limits, -1, losing=True),
-         PerGameOptions=options(entry), UserJerseyTeamId=entry.team, OppJerseyTeamId=entry.opponent,
-         UserAbbreviation=dd_affinity.CLUBS[entry.team].abbreviation,
-         OppAbbreviation=dd_affinity.CLUBS[entry.opponent].abbreviation, provenance='original local scenario')
-
-
-def append_situations(dd, response, node, entries=None):
-    if entries is None:
-        entries = getattr(dd, '_local_moment_situations', ())
-        active = pending(dd)
-        if active and active not in entries:
-            entries = (*entries, active)
-    for entry in entries:
-        drill = DRILLS[entry.drill]
-        situation = dict(version=1, name=drill.title, inning=drill.inning,
-                         inningIsTop=drill.mode == 'pitching' or drill.mode == 'game' and drill.inning == 1,
-                         scoreCPU=drill.cpu_score, scoreUser=drill.user_score, userIsHome=True,
-                         balls=drill.balls, strikes=drill.strikes, outs=drill.outs, runnerOnFirst=1 in drill.bases,
-                         runnerOnSecond=2 in drill.bases, runnerOnThird=3 in drill.bases)
-        node(response, 'Situation', id=entry.situation_id, data=json.dumps(situation))
-
-
-def loan_squad(dd, entry, actor):
-    _, club_cards, club_squad = dd.clubs[entry.team]
-    cards, squad = dict(club_cards), deepcopy(club_squad)
-    if actor is None:
-        return cards, squad
+def enlist(dd, cards, squad, actor):
+    """Put the card into a squad: a hitter bats first, at his position, a pitcher starts. No other card of his stays."""
+    everybody = {card.player_id for card in cards.values()} | {actor.player_id}
     if actor.position:
         active = 'lineup'
-        slot = next((index for index, (_, position) in enumerate(squad[active])
-                     if position == actor.position), len(squad[active]) - 1)
-        starting_item, position = squad[active][slot]
+        slot = next((index for index, (_, position) in enumerate(squad[active]) if position == actor.position),
+                    len(squad[active]) - 1)
+        starting, position = squad[active][slot]
         squad[active][slot] = [actor.item, position]
     else:
         active, slot = 'starters', 0
-        starting_item = squad[active][slot]
+        starting = squad[active][slot]
         squad[active][slot] = actor.item
-
-    for role, lineup in squad.items():
-        for index, row in enumerate(lineup):
-            if (role, index) == (active, slot):
-                continue
+    for role, men in squad.items():
+        for index, row in enumerate(men):
             item = row[0] if role == 'lineup' else row
-            if cards[item].player_id != actor.player_id:
+            if (role, index) == (active, slot) or cards[item].player_id != actor.player_id:
                 continue
-            replacement = starting_item
+            other = starting
             if role == 'relief':
-                occupied = {card.player_id for card in club_cards.values()} | {actor.player_id}
-                candidates = (card for card in dd.local_cards.values()
-                              if card.position == 0 and not card.starter and card.player_id not in occupied)
-                reliever = max(candidates, key=lambda card: (card.team == entry.team, card.rank, -card.item),
-                               default=None)
-                if reliever is None:
-                    raise dd_economy.DDRequestError('A replacement reliever is unavailable for this Moment.')
-                cards[reliever.item] = reliever
-                replacement = reliever.item
-            lineup[index] = [replacement, row[1]] if role == 'lineup' else replacement
+                spare = max((card for card in dd.local_cards.values() if card.position == 0 and not card.starter
+                             and card.player_id not in everybody), key=lambda card: (card.rank, -card.item))
+                cards[spare.item], other = spare, spare.item
+            men[index] = [other, row[1]] if role == 'lineup' else other
     if active == 'lineup':
         squad[active].insert(0, squad[active].pop(slot))
     cards[actor.item] = actor
+
+
+def strike(dd, cards, squad, actor):
+    """Take the player out of the other team, where the roster still has him after a trade. The next starter or the man
+    on the bench for his position takes over, and an ordinary player fills the squad up."""
+    place = next(((role, index) for role, men in squad.items() for index, row in enumerate(men)
+                  if cards[row[0] if role == 'lineup' else row].player_id == actor.player_id), None)
+    if place is None:
+        return
+    role, index = place
+    men, bench = squad[role], squad['bench']
+    gone = cards[men[index][0] if role == 'lineup' else men[index]]
+    everybody = {card.player_id for card in cards.values()}
+    spare = max((card for card in dd.local_cards.values() if card.player_id not in everybody and card.rank <= 75
+                 and (card.position, card.starter) == (gone.position, gone.starter)),
+                key=lambda card: (card.rank, -card.item))
+    cards[spare.item] = spare
+    if role == 'lineup':
+        other = next((place for place, item in enumerate(bench) if cards[item].position == gone.position), None)
+        men[index][0] = spare.item if other is None else bench[other]
+        if other is not None:
+            bench[other] = spare.item
+    else:
+        men[index] = spare.item
+        if role == 'starters':
+            men.append(men.pop(index))
+
+
+def all_time(dd, names):
+    """A team of the best cards of some clubs, on the squad of the first one."""
+    clubs = ({'AL': range(15), 'NL': range(15, 30), 'MLB': range(30)}.get(names[0])
+             or [affinity.CLUB_IDS[name] for name in names])
+    cards, squad = roster(dd, clubs[0])
+    best = sorted((card for card in dd.cards.values() if card.team in clubs), key=lambda card: (-card.rank, card.item))
+    taken = {cards[row[0] if role == 'lineup' else row].player_id for role, men in squad.items() for row in men}
+    for role, men in squad.items():
+        for index, row in enumerate(men):
+            item, place = row if role == 'lineup' else (row, None)
+            before = cards[item]
+            taken.discard(before.player_id)
+            card = next((card for card in best if card.player_id not in taken and card.rank >= before.rank
+                         and (card.position > 0 if place == 9 else card.position == before.position)
+                         and card.starter == before.starter), before)
+            cards[card.item] = card
+            taken.add(card.player_id)
+            men[index] = [card.item, place] if role == 'lineup' else card.item
     return cards, squad
 
 
-def launch(dd, response, entry):
-    actor = featured_card(dd, entry)
-    if not available(dd, entry, actor):
-        raise dd_economy.DDRequestError('A club loan roster is unavailable for this Moment.')
-    cards, squad = loan_squad(dd, entry, actor)
-    dd.view_team(response, entry.team, squad_override=squad, cards_override=cards,
-                 team_overrides=dict(id=entry.team_id, use_dh='true', jersey_team_id=entry.team))
-    if ledger(dd).get('pending') != entry.id:
-        state = dd.state if dd.state is not None else dd_economy.new_profile()
-        dd.save(dict(state, **{LEDGER: {**ledger(dd), 'pending': entry.id}}))
+def view_team(dd, response, moment, own):
+    """One of the two teams, as the title asks for it. The user's own begins the Moment."""
+    scene = moment.scene
+    fields = dict(id=moment.number * 10 + (1 if own else 2), use_dh='true')
+    if own and scene.all_time:
+        # The created uniform goes by the team's own number.
+        kept = dd.team_attrs()
+        fields.update({side: fields['id'] for side in ('home_uniform_team_id', 'away_uniform_team_id')
+                       if kept[side] == kept['id']})
+        dd.view_team(response, team_overrides=fields)
+    else:
+        team = home(dd, moment) if own else scene.rivals[0] if moment.rival is None else moment.rival
+        cards, squad = all_time(dd, scene.rivals) if scene.all_time else roster(dd, team)
+        card = actor(dd, scene)
+        if card and own:
+            enlist(dd, cards, squad, card)
+        elif card and not scene.all_time:
+            strike(dd, cards, squad, card)
+        if team in COUNTRIES:
+            country = wbc.COUNTRIES[COUNTRIES[team] - 1]
+            kit = KITS[country.uniform] + (not own)         # the road uniform for the other one
+            uniform = country.uniform | kit << 16 | kit << 32 | kit << 48
+            fields.update(jersey_team_id=country.uniform, jersey_index=kit, jersey_index_away=kit,
+                          home_uniform_team_id=uniform, away_uniform_team_id=uniform, location='Team',
+                          name=country.name, abbreviation=country.abbreviation)
+            team = 0
+        else:
+            fields['jersey_team_id'] = team
+            if not own:
+                fields.pop('id')            # a club keeps its number
+        dd.view_team(response, team, squad_override=squad, cards_override=cards, team_overrides=fields)
+    if own and ledger(dd).get('pending') != moment.number:
+        save(dd, pending=moment.number)
 
 
-def settle(dd, entry, params):
-    game_uuid = str(params.get('game_uuid', ''))
-    outcome = params.get('game_state')
-    if (str(uuid.UUID(game_uuid)) != game_uuid or int(params.get('game_id', -2)) not in (-1, 0)
+# ---- the rules -------------------------------------------------------------------------------------------------------
+def bases(scene):
+    """{base: whose place in the order it is}. Who batted last is on the lowest base."""
+    goals = dict(scene.goals)
+    runners = goals.get('RBI', 0) - ('HR' in goals)
+    taken = range(1, runners + 1) if 'HR' in goals else range(4 - runners, 4)
+    return {base: 8 - back for back, base in enumerate(taken)} if runners > 0 else {}
+
+
+def situation(moment):
+    """What the title begins with. A late lead is close, and runs that are asked for win the game."""
+    scene = moment.scene
+    goals, mode = dict(scene.goals), programs.goal_mode(scene)
+    behind = goals.get('RBI', 0) - 1 if 'RBI' in goals else goals['RUNS'] - 1 if 1 < goals.get('RUNS', 0) < 5 else -1
+    late = scene.inning or (9 if behind >= 0 else 1)
+    ahead = (4 if scene.outs else 1) if mode == 'pitching' and late > 6 else 0
+    taken = bases(scene)
+    return dict(version=1, name=moment.task.name, inning=late, inningIsTop=mode != 'batting',
+                scoreCPU=max(0, behind), scoreUser=ahead, userIsHome=True, balls=0, strikes=0, outs=scene.outs,
+                runnerOnFirst=1 in taken, runnerOnSecond=2 in taken, runnerOnThird=3 in taken)
+
+
+def park(moment, team):
+    said = f'{moment.program.name} {moment.task.description}'
+    named = next((art for words, art in PARKS.items() if words in said), None)
+    if named:
+        return cosmetics.PARKS[f'STADIUM_{named}']
+    if team in COUNTRIES:
+        pools = {(COUNTRIES[name] - 1) // 5 for name in (team, *moment.scene.rivals)}
+        return wbc.PARKS[pools.pop() if len(pools) == 1 else -1]        # the last rounds were in Miami
+    return moment.rival if moment.scene.all_time else team
+
+
+def options(dd, moment):
+    scene, team = moment.scene, home(dd, moment)
+    data = json.loads(moments.options(moment.number * 10 + 1, situation_id=moment.number))
+    game, (unit, count) = data['OptionsList'][0], scene.length
+    skill = str(moments.ROOKIE + SKILL_NAMES.index(moment.task.difficulty))
+    game['GameplaySetupData'].update(HittingDifficulty=skill, PitchingDifficulty=skill, Stadium=str(park(moment, team)),
+                                     NumInnings=count if unit == 'innings' else 9)
+    game['OpponentTeamData'] = (dict(TeamType='custom_team', TeamId=moment.number * 10 + 2) if moment.rival is None else
+                                dict(TeamType='mlb_team', TeamId=moment.rival))
+    game['StartingSituationData'].update({('firstBase', 'secondBase', 'thirdBase')[base - 1]: place
+                                          for base, place in bases(scene).items()})
+    mode, single = programs.goal_mode(scene), actor(dd, scene) is not None
+    if single and (unit, mode) == ('game', 'batting'):
+        lock, game['DurationData'] = 0, dict(Type='game', Value=1)
+    elif single and (unit, mode) == ('outs', 'pitching') and count > 3:
+        lock, game['DurationData'] = 1, dict(Type='innings', Value=count // 3)
+    else:
+        # A win counts once the game is over, which the last of a number of innings is not. A game for a hitter are the
+        # 27 outs of his team.
+        lock, game['DurationData'] = None, (dict(Type='game', Value=1) if unit == 'innings' else
+                                            dict(Type='outs', Value=27) if unit == 'game' else
+                                            dict(Type=unit, Value=count))
+    if lock is not None:
+        # More than one time at bat or half an inning: the title goes from one of his plays to the next and counts only
+        # them, as in Storylines. He is the first in his order, or his club's first starter.
+        game['UsersTeamData'].update(isPlayerLock=True, isBaserunningOn='SB' in dict(scene.goals), isFieldingOn=False,
+                                     Player=0, PlayerLocation=lock)
+    return moments.title_json(data)
+
+
+def identity(team):
+    """(uniform's number, abbreviation, logo) of a club or country."""
+    if team in COUNTRIES:
+        country = wbc.COUNTRIES[COUNTRIES[team] - 1]
+        return country.uniform, country.abbreviation, country.logo
+    return team, affinity.CLUBS[team].abbreviation, team
+
+
+def mission(dd, node, parent, moment, order):
+    scene, mode = moment.scene, programs.goal_mode(moment.scene)
+    own = identity(home(dd, moment))
+    if scene.all_time:
+        own = 0, dd.state['team'].get('abbreviation', '') if dd.has_team else '', 0
+    other = identity(scene.rivals[0] if moment.rival is None else moment.rival)
+    text = moment.task.description or ' '.join(f'{goal}.' for goal in (
+        *moments.goal_texts(mode, scene.goals), *moments.goal_texts(mode, scene.limits)))
+    node(parent, 'SinglesMission', Id=moment.number, GroupId=moment.group[0], SetsId=moment.set, Name=moment.task.name,
+         Description=text, Large_Texture=moment.picture, Order=order, StartDate=0, EndDate=0, Timed='false',
+         TimeText='', Repeatable='true', NumGames=1, RewardsXp=0, RewardsStubs=0, RewardsItem=0,
+         UnlockCriteriaInitialState=state(dd, moment), UnlockCriteriaType=0, UnlockCriteriaDesc='',
+         UnlockCriteriaDetail='{}', WinningCriteriaType=0, WinningCriteriaDetail=moments.goals(mode, scene.goals),
+         LosingCriteriaType=0, LosingCriteriaDetail=moments.goals(mode, scene.limits, losing=True),
+         PerGameOptions=options(dd, moment), UserJerseyTeamId=own[0], OppJerseyTeamId=other[0],
+         UserAbbreviation=own[1], OppAbbreviation=other[1], UserLogoIds=own[2], OppLogoIds=other[2],
+         # 1: a World Baseball Classic game. Without it the scoreboard has other countries' logos.
+         SpecialTeamType=int(moment.rival is None))
+
+
+# ---- the results -----------------------------------------------------------------------------------------------------
+def ledger(dd):
+    return (dd.state or {}).get('moments', {})
+
+
+def save(dd, state=None, **changes):
+    state = state or (dd.state if dd.state is not None else economy.new_profile())
+    dd.save(dict(state, moments={**state.get('moments', {}), **changes}))
+
+
+def pending(dd):
+    return MOMENTS.get(ledger(dd).get('pending'))
+
+
+def won(dd, moment):
+    return bool(programs.saved_program(dd.state or {}, moment.program).get('units', {}).get(moment.task.key))
+
+
+def state(dd, moment):
+    if moment.scene.all_time and not dd.has_team:
+        return LOCKED
+    return moments.COMPLETE if won(dd, moment) else moments.AVAILABLE
+
+
+def settle(dd, moment, params):
+    game, outcome = str(params.get('game_uuid', '')), params.get('game_state')
+    if (str(uuid.UUID(game)) != game or int(params.get('game_id', -2)) not in (-1, 0)
             or outcome not in ('FINISHED', 'QUIT', 'QUIT_ON')):
-        raise dd_economy.DDRequestError('Invalid Moment result.')
-    data = dd_moments.totals(params)
-    digest = hashlib.sha256(json.dumps([entry.id, outcome, data], sort_keys=True).encode()).hexdigest()
-    saved = ledger(dd)
-    receipts = saved.get('receipts', {})
-    if game_uuid in receipts:
-        receipt = receipts[game_uuid]
-        if receipt['digest'] != digest:
-            raise dd_economy.DDRequestError('Conflicting Moment result.')
-        return receipt
-    if saved.get('pending') != entry.id:
-        raise dd_economy.DDRequestError('Launch this Moment before submitting a result.')
-    actor = featured_card(dd, entry)
-    drill = DRILLS[entry.drill]
-    won = (outcome == 'FINISHED' and available(dd, entry, actor)
-           and dd_programs.moment_result_won(data, drill.wins, drill.limits, actor))
-    complete = saved.get('complete', ())
-    award = 0
-    if won and entry.id not in complete:
-        complete = [*complete, entry.id]
-        award = entry.stubs
-        series = SETS[entry.set_id]
-        if series.name == 'Egg Hunt' and all(row.id in complete for row in series.entries):
-            award += EGG_BONUS
-    receipt = dict(won=won, digest=digest, data=data, awarded=award)
-    progress = dict(saved, pending=None, complete=complete, receipts={**receipts, game_uuid: receipt})
-    dd.save(dict(dd.state, **{LEDGER: progress}, solo_stubs=dd.state.get('solo_stubs', 0) + award))
+        raise economy.DDRequestError('Invalid Moment result.')
+    data = moments.totals(params)
+    digest = hashlib.sha256(json.dumps([moment.number, outcome, data], sort_keys=True).encode()).hexdigest()
+    kept = ledger(dd).get('receipts', {})
+    if game in kept:                        # the title sends a result again when it had no answer
+        if kept[game]['digest'] != digest:
+            raise economy.DDRequestError('Conflicting Moment result.')
+        return kept[game]
+    if pending(dd) is not moment:
+        raise economy.DDRequestError('Launch this Moment before submitting a result.')
+    receipt = dict(digest=digest, data=data, won=outcome == 'FINISHED' and moments.reached(data, moment.scene.goals))
+    state = dict(dd.state)
+    if receipt['won']:
+        programs.credit(dd, state, moment.program, {moment.task.key: 1}, game)
+    save(dd, state, pending=None, receipts=dict([*kept.items(), (game, receipt)][-RECEIPTS:]))
     return receipt
 
 
-INDEX_ROUTES = {
-    'singles_mission.view_groups': ('group_ids', GROUPS),
-    'singles_mission.view_group_progress': ('group_ids', GROUPS),
-    'singles_mission.view_sets': ('group_ids', GROUPS),
-    'singles_mission.view_set_progress': ('set_ids', SETS),
-    'singles_mission.view_missions': ('set_ids', SETS),
-    'singles_mission.view_missions_by_ids': ('moment_ids', ENTRIES),
-    'singles_mission.view_progress': ('mission_ids', ENTRIES),
-    'singles_mission.view_situations': ('situation_ids', SITUATIONS),
-    'arena_tutorial.singles_mission.view_situations': ('situation_ids', SITUATIONS),
-    'singles_mission.view_teams': ('team_ids', TEAMS),
-    'singles_mission.score_post': ('mission_id', ENTRIES),
-    'singles_mission.reset_mission': ('mission_id', ENTRIES),
+# ---- the requests ----------------------------------------------------------------------------------------------------
+KEYS = {                # which numbers of a request are ours
+    'singles_mission.view_groups': ('group_ids', {group[0] for group in GROUPS.values()}),
+    'singles_mission.view_group_progress': ('group_ids', {group[0] for group in GROUPS.values()}),
+    'singles_mission.view_sets': ('group_ids', {group[0] for group in GROUPS.values()}),
+    'singles_mission.view_set_progress': ('set_ids', SETS), 'singles_mission.view_missions': ('set_ids', SETS),
+    'singles_mission.view_missions_by_ids': ('moment_ids', MOMENTS),
+    'singles_mission.view_progress': ('mission_ids', MOMENTS),
+    'singles_mission.view_situations': ('situation_ids', MOMENTS),
+    'arena_tutorial.singles_mission.view_situations': ('situation_ids', MOMENTS),
+    'singles_mission.view_teams': ('team_ids', TEAMS), 'singles_mission.score_post': ('mission_id', MOMENTS),
+    'singles_mission.reset_mission': ('mission_id', MOMENTS),
 }
+# These also come without a number.
+ALL = {'view_groups', 'view_group_progress', 'view_sets', 'view_set_progress', 'view_progress', 'view_situations'}
+
+
+def asked(route, params):
+    """The numbers of a request, ours and the others."""
+    key, ours = KEYS[route]
+    text = params.get(key) or params.get('mission_ids' if key == 'moment_ids' else key) or ''
+    found = storylines.numbers({key: text}, key, range(1 << 31))
+    return [number for number in found if number in ours], [number for number in found if number not in ours]
 
 
 def scoped(dd, route, params):
@@ -404,152 +396,106 @@ def scoped(dd, route, params):
         return True
     if route == 'singles_mission.get_groups_list':
         return str(params.get('raid_groups', '')).lower() not in ('1', 'true')
-    if route == 'arena_team.view_by_team':
-        entry = pending(dd)
-        return entry is not None and str(params.get('team_id')) == str(entry.opponent)
+    if route in ('arena_team.view_by_team', 'arena_team.view'):
+        moment = pending(dd)
+        return (moment is not None and moment.rival is not None and 'player_id' not in params
+                and str(params.get('team_id')) == str(moment.rival))
     if route == 'raids.start_node':
         return not params and pending(dd) is not None
-    if route not in INDEX_ROUTES or 'raid_team_id' in params:
+    if route not in KEYS or 'raid_team_id' in params:
         return False
-    key, index = INDEX_ROUTES[route]
-    ids = requested(params, key, 'mission_ids' if key == 'moment_ids' else key)
-    return bool(ids.keys() & index.keys()) or (
-        not dd.has_team and not ids and route in (
-            'singles_mission.view_groups', 'singles_mission.view_group_progress',
-            'singles_mission.view_sets', 'singles_mission.view_set_progress',
-            'singles_mission.view_situations'))
-
-
-def ensure(node, response, tag):
-    found = response.find(tag)
-    return found if found is not None else node(response, tag)
-
-
-def append_legacy(dd, node, response, route, params, key, rest):
-    if not rest or not dd.has_team:
-        return
-    # The legacy endpoints expect CSV, including for starter IDs.
-    query = dict(params, **{key: ','.join(map(str, rest))})
-    if route == 'singles_mission.view_missions_by_ids':
-        import dd_quest
-        import dd_showdown
-        from dd import LOCAL_ACCOUNT_ID
-
-        state = dd.state
-        run = state.get('showdown', {}).get('run')
-        if dd_showdown.handles(route, query, state, run):
-            dd_showdown.reply(dd, response, route, query, node, TEAM_ID, LOCAL_ACCOUNT_ID)
-        if dd_quest.moment_scoped(route, query):
-            dd_quest.moment_reply(dd, response, route, query, node)
-    if not dd_programs.moment_reply(dd, node, response, route, query, TEAM_ID, affinity_moments=dd_affinity.MOMENTS):
-        dd_moments.reply(dd, response, route, query, node, TEAM_ID)
-
-
-CATALOGUE_CHECKSUM = repr((CATEGORIES, DRILLS, GROUPS, STAT_NAMES, SKILLS, EGG_BONUS))
+    ours, others = asked(route, params)
+    return bool(ours) or not others and route.rpartition('.')[2] in ALL
 
 
 def checksum(dd):
-    if not hasattr(dd, '_local_moment_checksum'):
-        lineup = []
-        for entry in ENTRIES.values():
-            actor = featured_card(dd, entry)
-            lineup.append((actor.item if actor else None, available(dd, entry, actor)))
-        content = CATALOGUE_CHECKSUM + repr(lineup)
-        dd._local_moment_checksum = hashlib.sha256(content.encode()).hexdigest()
-    return hashlib.sha256((dd._local_moment_checksum + str(dd.has_team)).encode()).hexdigest()
+    """The title keeps what it was told about the Moments until this changes."""
+    if not hasattr(dd, '_moment_checksum'):
+        content = [(moment, situation(moment), options(dd, moment)) for moment in MOMENTS.values()]
+        dd._moment_checksum = hashlib.sha256(repr([moments.WORDS, storylines.rules(), content]).encode()).hexdigest()
+    return dd._moment_checksum
 
 
 def reply(dd, node, response, route, params):
-    method = route.rsplit('.', 1)[-1]
+    method = route.rpartition('.')[2]
     if method == 'get_checksum':
         node(response, 'Checksum', value=checksum(dd))
-        return
-    if method == 'get_groups_list':
-        ids = (*GROUPS, dd_moments.GROUP_ID) if dd.has_team else GROUPS
-        node(response, 'SinglesMissionGroups', ids=','.join(map(str, ids)))
-        return
-    if method == 'view_by_team':
-        dd.view_team(response, pending(dd).opponent)
-        return
-    if method == 'start_node':
+    elif method == 'get_groups_list':
+        node(response, 'SinglesMissionGroups', ids=','.join(str(group[0]) for group in GROUPS.values()))
+    elif method in ('view_by_team', 'view'):
+        view_team(dd, response, pending(dd), False)
+    elif method == 'start_node':
         node(response, 'raid', started=1)
-        return
+    else:
+        ours, others = asked(route, params)
+        numbered(dd, node, response, method, params, ours, others)
 
-    key, index = INDEX_ROUTES[route]
-    ids = requested(params, key, 'mission_ids' if key == 'moment_ids' else key)
-    selected = [index[number] for number in ids if number in index]
-    complete = set(ledger(dd).get('complete', ()))
-    if method in ('view_groups', 'view_group_progress', 'view_sets', 'view_set_progress', 'view_progress',
-                  'view_missions', 'view_missions_by_ids', 'view_situations'):
-        append_legacy(dd, node, response, route, params, key, ids.keys() - index.keys())
 
-    if method in ('view_groups', 'view_group_progress', 'view_sets'):
-        if not ids:
-            selected = list(GROUPS.values())
-        tag = {'view_groups': 'SinglesMissionGroups', 'view_group_progress': 'SinglesGroupProgress',
-               'view_sets': 'SinglesMissionGroup'}[method]
-        parent = ensure(node, response, tag)
-        if method == 'view_groups':
-            for group in selected:
-                node(parent, 'Group', id=group.id, name=group.name, Description=group.description,
-                     textureLarge=TEXTURE, textureSmall=TEXTURE, order=group.order, unlockCriteriaInitialState=AVAILABLE,
-                     unlockCriteriaType=0, unlockCriteriaDesc='', unlockCriteriaDetail='{}', TimeText='', EndDate=0)
-            local_group = parent.find(f"Group[@id='{dd_moments.GROUP_ID}']")
-            if local_group is not None:
-                local_group.set('order', str(len(GROUPS)))
-                parent.remove(local_group)
-                parent.append(local_group)
-        elif method == 'view_group_progress':
-            for group in selected:
-                done = all(entry.id in complete for series in group.sets for entry in series.entries)
-                node(parent, 'Group', group_id=group.id, state=COMPLETE if done else AVAILABLE)
-        else:
-            for group in selected:
-                for series in group.sets:
-                    description = f'Local challenges for {series.name}.'
-                    if series.name == 'Egg Hunt':
-                        description += f' Clear the set for an extra {EGG_BONUS} Stubs.'
-                    node(parent, 'Set', Id=series.id, GroupId=group.id, Name=series.name, Description=description,
-                         TextureLarge=TEXTURE, TextureSmall=TEXTURE, Order=series.order, NumGames=len(series.entries),
-                         UnlockCriteriaInitialState=AVAILABLE, UnlockCriteriaType=0, UnlockCriteriaDesc='',
-                         UnlockCriteriaDetail='{}', TimeText='', EndDate=0)
+def numbered(dd, node, response, method, params, ours, others):
+    chosen = [MOMENTS[number] for number in ours if number in MOMENTS]
+    if method == 'view_groups':
+        parent = node(response, 'SinglesMissionGroups')
+        for order, (number, name, picture) in enumerate(GROUPS.values()):
+            if number in (ours or [number]):
+                node(parent, 'Group', id=number, name=name, Description=f'Play Moments to earn progress in {name}.',
+                     textureLarge=picture, textureSmall=picture, order=order,
+                     unlockCriteriaInitialState=moments.AVAILABLE, unlockCriteriaType=0, unlockCriteriaDesc='',
+                     unlockCriteriaDetail='{}', TimeText='', EndDate=0)
+    elif method == 'view_group_progress':
+        parent = node(response, 'SinglesGroupProgress')
+        for number, _, _ in GROUPS.values():
+            if number in (ours or [number]):
+                done = all(won(dd, moment) for moment in MOMENTS.values() if moment.group[0] == number)
+                node(parent, 'Group', group_id=number, state=moments.COMPLETE if done else moments.AVAILABLE)
+    elif method == 'view_sets':
+        parent = node(response, 'SinglesMissionGroup')
+        for order, (number, rows) in enumerate(SETS.items()):
+            first = rows[0]
+            if first.group[0] in (ours or [first.group[0]]):
+                node(parent, 'Set', Id=number, GroupId=first.group[0], Name=first.set_name, Description=first.set_name,
+                     TextureLarge=first.picture, TextureSmall=first.picture, Order=order, NumGames=len(rows),
+                     UnlockCriteriaInitialState=moments.AVAILABLE, UnlockCriteriaType=0, UnlockCriteriaDesc='',
+                     UnlockCriteriaDetail='{}', TimeText='', EndDate=0)
     elif method == 'view_set_progress':
-        parent = ensure(node, response, 'SinglesSetProgress')
-        for series in selected or (() if ids else SETS.values()):
-            done = all(entry.id in complete for entry in series.entries)
-            node(parent, 'Set', set_id=series.id, state=COMPLETE if done else AVAILABLE)
+        parent = node(response, 'SinglesSetProgress')
+        for number in ours or SETS:
+            done = all(won(dd, moment) for moment in SETS[number])
+            node(parent, 'Set', set_id=number, state=moments.COMPLETE if done else moments.AVAILABLE)
     elif method == 'view_missions':
-        dd._local_moment_situations = tuple(entry for series in selected for entry in series.entries)
-        for series in selected:
-            parent = node(response, 'SinglesMissionSet', set_id=series.id)
-            for entry in series.entries:
-                mission_info(dd, node, parent, entry)
+        dd._moments_shown = [moment for number in ours for moment in SETS[number]]
+        for number in ours:
+            parent = node(response, 'SinglesMissionSet', set_id=number)
+            for order, moment in enumerate(SETS[number]):
+                mission(dd, node, parent, moment, order)
     elif method == 'view_missions_by_ids':
-        dd._local_moment_situations = tuple(selected)
-        parents = response.findall('SinglesMissionSet')
-        parent = parents[0] if parents else node(response, 'SinglesMissionSet', set_id=selected[0].set_id)
-        for extra in parents[1:]:
-            parent.extend(extra)
-            response.remove(extra)
-        for entry in selected:
-            mission_info(dd, node, parent, entry)
-        order = {identifier: position for position, identifier in enumerate(ids)}
-        parent[:] = sorted(parent, key=lambda row: order.get(int(row.get('Id', '0')), len(order)))
+        dd._moments_shown = chosen
+        parent = node(response, 'SinglesMissionSet', set_id=chosen[0].set)
+        for order, moment in enumerate(chosen):
+            mission(dd, node, parent, moment, order)
     elif method == 'view_progress':
-        parent = ensure(node, response, 'SinglesMissionProgress')
-        for entry in selected:
-            done = entry.id in complete
-            status = COMPLETE if done else AVAILABLE if available(dd, entry, featured_card(dd, entry)) else 1
-            node(parent, 'Mission', mission_id=entry.id, state=status, games_completed=int(done),
-                 data=json.dumps(dd_moments.EMPTY_RESULT))
+        parent = node(response, 'SinglesMissionProgress')
+        for moment in chosen:
+            node(parent, 'Mission', mission_id=moment.number, state=state(dd, moment),
+                 games_completed=0, data=moments.title_json(moments.EMPTY_RESULT))          # see moments.result
     elif method == 'view_situations':
-        append_situations(dd, response, node, selected if ids else None)
+        situations(dd, node, response, chosen)
     elif method == 'view_teams':
-        launch(dd, response, selected[0])
-    elif method == 'reset_mission':
-        if ledger(dd).get('pending') == selected[0].id:
-            dd.save(dict(dd.state, **{LEDGER: {**ledger(dd), 'pending': None}}))
+        for team in ours:
+            view_team(dd, response, MOMENTS[TEAMS[team]], team % 10 == 1)
     elif method == 'score_post':
-        receipt = settle(dd, selected[0], params)
-        node(response, 'SinglesMissionProgress', state=COMPLETE if receipt['won'] else 0,
-             games_completed=int(receipt['won']), data=json.dumps(receipt['data']), result_bzyyv77=0)
+        receipt = settle(dd, chosen[0], params)
+        end_game(dd, 'Moments', params['game_uuid'])
+        moments.result(node, response, receipt['won'], receipt['data'])
+    elif pending(dd) in chosen:             # reset_mission: the Moment was left
+        save(dd, pending=None)
+
+
+def situations(dd, node, response, chosen):
+    """The pages also ask for these without a number: then those of the Moments they show, and the Storylines'."""
+    if not chosen:
+        chosen = [*getattr(dd, '_moments_shown', ())]
+        if pending(dd) and pending(dd) not in chosen:
+            chosen.append(pending(dd))
+        storylines.situations(node, response, storylines.MISSIONS)
+    for moment in chosen:
+        node(response, 'Situation', id=moment.number, data=moments.title_json(situation(moment)))

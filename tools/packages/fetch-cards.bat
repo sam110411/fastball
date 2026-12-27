@@ -10,16 +10,16 @@ if not exist "%PY%" (
   pause
   exit /b 1
 )
-echo === 1/3 card list ===
+echo === 1/4 card list ===
 "%PY%" card_import26.py
 if errorlevel 1 (
   echo Card list download failed.
   pause
   exit /b 1
 )
-echo === 2/3 card pictures (this can take about half an hour; Ctrl+C stops it, run again to resume) ===
+echo === 2/4 card pictures (this can take about half an hour; Ctrl+C stops it, run again to resume) ===
 "%PY%" card_art26.py
-echo === 3/3 packing the pictures for the game ===
+echo === 3/4 packing the pictures for the game ===
 "%PY%" get_pillow.py
 if errorlevel 1 (
   echo Pillow could not be installed; the pictures are downloaded but not packed.
@@ -27,5 +27,7 @@ if errorlevel 1 (
   exit /b 1
 )
 "%PY%" pack_card_art.py "..\game\romfs\FRONTEND\STATS"
-echo Done. Start the game: the server puts the packed pictures into the game's cache.
+echo === 4/4 putting them into the game's cache ===
+"%PY%" -I -X utf8 server.py --check --game ..
+echo Done. Start the game.
 pause

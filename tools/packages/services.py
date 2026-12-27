@@ -13,6 +13,7 @@ import time
 import xml.etree.ElementTree as ET
 from xml.sax.saxutils import quoteattr
 
+import login
 from core import log
 from handlers import service
 
@@ -102,7 +103,7 @@ def attrs(**kv):
 # the login straight on (ol_OnlineEntry -> ol_RewardPopup) instead of the Code of Conduct.
 @service('mlb_login.post_update')
 def post_update(conn, p):
-    return ('<player_profile player_id="1" player_name="OfflinePlayer"/>', 0, 'OK',
+    return (f'<player_profile player_id="1" player_name={quoteattr(login.ACCOUNT.username)}/>', 0, 'OK',
             'is_eula_accepted="true" is_gdpr="false" gdpr_response="1"')
 
 

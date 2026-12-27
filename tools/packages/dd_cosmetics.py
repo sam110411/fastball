@@ -1,20 +1,22 @@
 """Fastball port: Diamond Dynasty equipment and unlockables, built from the player's own game files.
 
-show26-pc serves only a few stand-in cosmetics; online, the publisher sends the whole catalogue. Offline the Switch's
-collection screens (inventory.view_collection, filter_type Equipment / Unlockable) are empty and Team Equipment has
-nothing to equip. With "unlock_all_cosmetics" on, every item listed here is owned.
+show26-pc serves only a few stand-in cosmetics; online, the publisher sends the whole catalogue. With
+"unlock_all_cosmetics" on, every item listed here is owned; without it, what packs and rewards gave (owned()).
 
   Bat skins: PS4/CHARACTERS/MASTERFILES/ACCESSORIES/ACCMODELS_BATSKINS.CSV (row n: skin n, style_<113+n>) and
              ACCPARTS_BATSKINS.CSV (its colour map, batskin_<name>-color). The item's texture_name is BATSKIN_<NAME>,
              the picture CROSS/LIVE/BATSKIN_<NAME>.WEBP. slot_type_id 0 (Bat).
   Socks:     one item per CROSS/LIVE/SOCK_STANCE_*.WEBP, slot_type_id 14 (Socks). sock_type_id is a guess (the
              picture's place in name order); THESHOW26 is 0, as in Fastball's Road to the Show equipment tool.
-  Icons:     CROSS/LIVE/ICON_*_LG.WEBP, unlockable sub category 10005 (texture_name_lg).
-  Banners:   CROSS/LIVE/PROFILEBANNER_*_SM.WEBP, unlockable sub category 10006 (texture_name_sm).
-  Uniforms:  one item per uniform of FRONTEND/UNIFORMS/MLBUNIS.JSON shown in menus (hideInFE 0), unlockable sub
-             category 10008 (theshow.com's uniform items). unlock_id is the team slot that owns it (gameid),
-             unlock_id2 its MLBUNIS id, as show26-pc's uniform rewards (e.g. Mets alternate home 17 / 172). The
-             picture is CROSS/LIVE/UNI_<TEAM>-<ASSET>.WEBP when there is one. The Uniform Selection screen asks
+  Icons:     CROSS/LIVE/ICON_*.WEBP, unlockable sub category 10005. The card shows texture_name_lg; equipping one hands
+             its texture_name to the server (profile_state.py), and the menus add _LG to that where they need it.
+  Banners:   CROSS/LIVE/PROFILEBANNER_*.WEBP, unlockable sub category 10006. The card shows texture_name_sm; the
+             equipped name is texture_name, and the menus take _SM off that. Both only as theshow.com lists them
+             (dd_looks.py). The card's menu offers to equip an item by its category_name and sub_category_name.
+  Uniforms:  one item per uniform of FRONTEND/UNIFORMS/MLBUNIS.JSON shown in menus (hideInFE 0) or in SDS's shop,
+             unlockable sub category 10008 (theshow.com's uniform items). unlock_id is the team slot that owns it
+             (gameid), unlock_id2 its MLBUNIS id, as show26-pc's uniform rewards (e.g. Mets alternate home 17 / 172).
+             The picture is CROSS/LIVE/UNI_<TEAM>-<ASSET>.WEBP when there is one. The Uniform Selection screen asks
              inventory.view_collection {filter_type Unlockable, filter_special Uniforms}.
 
 The item reader (main+0xd236f4) takes description, style_name, texture_name, is_official, brand_id, slot_type_id,
@@ -34,7 +36,11 @@ sub_category_id, texture_name and sub_texture_name for unlockables.
 """
 from pathlib import Path
 
-# Bat skins whose picture in CROSS/LIVE has another name than the skin's colour map (checked by hand).
+import dd_looks
+
+# Bat skins whose picture in CROSS/LIVE has another name than the skin's colour map (checked by hand, the last ten
+# against the designs in NSW/OBJECTS/BATSKINS.TEX). Five have none and get one from dd_bat_pictures.py: seoulseries,
+# nlbtribute, bristolspeedway, atlbristol and cinbristol.
 PICTURE_ALIASES = {
     'CATBAT': 'CAT_BAT', 'SWEETHEART': 'SWEATHEART', 'LSPROPRIMEEDLC44': 'LS_EDLC44', 'LSLOUGERHIG': 'LSLOUGEHRIG',
     'MARUCCIGUITAR': 'GUITAR', 'MARUCCIGEARS': 'GEARS', 'CLEVELANDGUARDIANS': 'CLEVELANDINDIANS',
@@ -43,11 +49,63 @@ PICTURE_ALIASES = {
     'KINGSALOH': 'KINGSAL_OLDHABITS', 'SOEPHASEONE': 'SOEPHASEONETATER', 'LONDONSERIES': 'MLBLONDONSERIES2023',
     'CITYCONNECTPHP': 'CITYCONNECTPHI', 'CITYCONNECTMTS': 'CITYCONNECTNYM', 'CITYCONNECTTBR': 'CITYCONNECTTB',
     'NINEXCLUSIVE': 'NSWEXCLUSIVE', 'CITYCONNECTKS2026': 'CITYCONNECTKC2026',
+    'SIXSTAR': 'BAT3_LS_SIXSTAR', 'PATRIOT': 'BAT3_LS_PATRIOT', 'BELLINGER': 'BAT3_LS_BELLINGER',
+    'YELICH': 'BAT3_LS_YELICH', 'JONES': 'LS_TACO', 'TRINITYSTAR': 'STAR', 'AMERICANFLAG': 'WETHEPEOPLE',
+    'AQUARIUM': 'SEADEPTHS', 'OPENINGDAY': 'JETSTAR', 'STARSANDSTRIPES': 'BAT3_LS_SUPRA',
 }
 BAT_BASE, SOCK_BASE, ICON_BASE, BANNER_BASE, UNIFORM_BASE = 860000, 861000, 862000, 864000, 870000
 SOUND_BASE, SOUND_CATEGORY = 873000, 10001
 HR_RESULT_BASE, HIT_CALL_BASE, HR_RESULT_SUB, HIT_CALL_SUB = 874000, 875000, 10003, 10002
 UNIFORM_CATEGORY, UNIFORM_SUB = 10004, 10008
+LOOKS_CATEGORY = 10002
+# The Negro Leagues uniforms of SDS's Diamond Dynasty, which the game's list keeps out of its menus. {number: (the
+# club's, picture, SDS's name)}
+NEGRO_LEAGUES = {
+    1038: (170, 'UNI_CHIG-HOME', 'Chicago American Giants Home'),
+    1090: (170, 'UNI_CHIG-AWAY', 'Chicago American Giants Road'),
+    1039: (170, 'UNI_CHIG-ALTH', 'Chicago American Giants Alternate Home'),
+    1091: (170, 'UNI_CHIG-ALTA', 'Chicago American Giants Alternate Road'),
+    1036: (171, 'UNI_KCAN-HOME', 'Kansas City All Nations Home'),
+    1037: (171, 'UNI_KCAN-AWAY', 'Kansas City All Nations Road'),
+    1034: (172, 'UNI_HILL-HOME', 'Hilldale Athletic Club Home'),
+    1035: (172, 'UNI_HILL-AWAY', 'Hilldale Athletic Club Road'),
+    1092: (173, 'UNI_KCM-HOME', 'Kansas City Monarchs Home'),
+    1094: (173, 'UNI_KCM-AWAY', 'Kansas City Monarchs Road'),
+    1093: (173, 'UNI_KCM-ALTH', 'Kansas City Monarchs Alternate Home'),
+    1095: (173, 'UNI_KCM-ALTA', 'Kansas City Monarchs Alternate Road'),
+    1129: (174, 'UNI_NLB-BIRM-DDHMBLKB', 'Birmingham Black Barons Home 1945'),
+    1133: (174, 'UNI_NLB-BIRM-DDALTBB2', 'Birmingham Black Barons Road 1948'),
+    1102: (176, 'UNI_HOMS-DDHOME', 'Homestead Grays Home 1935'),
+    1105: (176, 'UNI_HOMS-DDAWAY', 'Homestead Grays Road 1935'),
+    1103: (176, 'UNI_HOMS-DDALTH', 'Homestead Grays Alternate Home 1935'),
+    1104: (176, 'UNI_HOMS-DDHM39', 'Homestead Grays Home 1939'),
+    1108: (177, 'UNI_WASH-DDHOME', 'Washington Homestead Grays Home 1944'),
+    1109: (177, 'UNI_WASH-DDAWAY', 'Washington Homestead Grays Road 1944'),
+    1113: (178, 'UNI_INDI-DDHOME', 'Indianapolis Clowns Home 1951'),
+    1115: (178, 'UNI_INDI-DDALTH', 'Indianapolis Clowns Home 1953'),
+    1114: (178, 'UNI_INDI-DDAWAY', 'Indianapolis Clowns Road 1952'),
+    1120: (179, 'UNI_PITT-DDHOME', 'Pittsburgh Crawfords Home 1932'),
+    1121: (179, 'UNI_PITT-DDALTH1', 'Pittsburgh Crawfords Home 1935'),
+    1122: (179, 'UNI_PITT-DDALTH2', 'Pittsburgh Crawfords Home 1938'),
+    1123: (179, 'UNI_PITT-DDALTH3', 'Pittsburgh Crawfords Home 1944'),
+    1126: (180, 'UNI_NEWK-DDHOME', 'Newark Eagles Home 1946'),
+    1127: (180, 'UNI_NEWK-DDAWAY', 'Newark Eagles Road 1942'),
+    1139: (181, 'UNI_STLS-DDHOME', 'St. Louis Stars 1931 Home'),
+    1138: (181, 'UNI_STLS-DDAWAY', 'St. Louis Stars 1931 Road'),
+    1136: (182, 'UNI_DETS-DDHOME', 'Detroit Stars 1920 Home'),
+    1137: (182, 'UNI_DETS-DDAWAY', 'Detroit Stars 1921 Road'),
+    1145: (184, 'UNI_BALT-DDHOME', 'Baltimore Elite Giants 1941 Home'),
+    1147: (184, 'UNI_BALT-DDAWAY', 'Baltimore Elite Giants 1941 Road'),
+    2248: (184, 'UNI_BALT-DDALTH', 'Baltimore Elite Giants ALT Home'),
+    2249: (184, 'UNI_BALT-DDALTA', 'Baltimore Elite Giants ALT Road'),
+}
+# The parks that are items in Diamond Dynasty: {picture: the game's number}.
+PARKS = {f'STADIUM_{name}': number for number, name in enumerate((
+    'SHIBE_PARK', 'CROSLEY_FIELD', 'FORBES_FIELD', 'SPORTSMANS_PARK', 'POLO_GROUNDS', 'GRIFFITH_STADIUM',
+    'YANKEE_STADIUM_OLD', 'SHEA_STADIUM', 'HUBERT_H_HUMPHREY', 'OLD_MIAMI', 'OLD_ATLANTA', 'OLD_TEXAS', 'KINGDOME',
+    '', 'FIELD_OF_DREAMS', 'SPEEDWAY', 'TOKYO_DOME', 'ESTADIO_HIRAM_BITHORN', 'COMISKEY_PARK_NLB', 'FORBES_FIELD_NLB',
+    'MUEHLEBACH_FIELD_NLB', 'SOUTHSIDE_PARK_NLB', 'BUSH_STADIUM_NLB', 'HILLDALE_PARK_NLB', 'GREENLEE_FIELD_NLB',
+    'RICKWOOD_FIELD_NLB', 'RUPPERT_STADIUM_NLB', 'MACK_PARK_NLB', 'TERRAPIN_PARK_NLB'), 54) if name}
 BAT_SLOT, SOCK_SLOT = 0, 14
 SOCK_TYPES = 23
 # sock_type_id -> CROSS/LIVE picture, matched by the user from the game's item preview (Dec 16). Unused pictures:
@@ -68,7 +126,12 @@ SOCK_NAMES = {1: 'The Show 24 Socks', 6: '15th Anniversary Socks', 4: 'The Show 
 # above 129 is a skin, value - 130 (found by Fastball's equipment tool, tools/equipment/equipment.py). Skin n is row n
 # of ACCMODELS_BATSKINS.CSV.
 BAT_SKIN_STYLE = 130
+# The pictures of the audio items' cards.
+SOUND_PICTURES = {SOUND_CATEGORY: 'UNLOCKABLE_STADIUMSOUNDS', HIT_CALL_SUB: 'UNLOCKABLE_NODOUBT',
+                  HR_RESULT_SUB: 'UNLOCKABLE_HOMERUN'}
 _CACHE = {}
+_INDEX = {}         # by romfs: {the game's picture of an item, or its name: item id}
+_BARE = {}          # by romfs: {bat skin without a picture: item id}
 
 
 def _title(stem, prefix, suffix=''):
@@ -102,9 +165,9 @@ def site_texture_name(uuid):
 
 
 def site_data():
-    """(bats by game picture, socks by style, textures): the site's item fields for each game bat skin picture and
-    sock style it was matched to, and [(texture name, id, webp path)] for the pictures to put into the game's
-    texture cache. Empty when fetch-cosmetics.bat has not been run."""
+    """(bats by game picture or name, socks by style, textures): the site's item fields for each game bat skin picture
+    and sock style it was matched to, those of the makers' bats by their names, and [(texture name, id, webp path)] for
+    the pictures to put into the game's texture cache. Empty when fetch-cosmetics.bat has not been run."""
     import html
     import json
     try:
@@ -117,7 +180,7 @@ def site_data():
     def fields(uuid):
         item = items[uuid]
         out = dict(name=plain(html.unescape(item.get('name') or '')), uuid=uuid,
-                   rarity_id=RARITY_IDS.get(item.get('rarity'), 4))
+                   brand=plain(html.unescape(item.get('brand') or '')), rarity_id=RARITY_IDS.get(item.get('rarity'), 4))
         if item.get('description'):
             out['description'] = plain(html.unescape(item['description']))[:200]
         stem = ''.join(c if c.isalnum() or c in '-_' else '_' for c in uuid)[:80]
@@ -135,6 +198,10 @@ def site_data():
         game = row.get('game_picture') if (row.get('score') or 999) <= PICTURE_SCORE else row.get('name_match')
         if game and game not in bats:
             bats[game] = fields(uuid)
+    for uuid, item in items.items():
+        if item.get('slot') == 'Bat' and uuid not in match:
+            named = fields(uuid)
+            bats[named['name']] = named
     by_name = {html.unescape(i.get('name') or '').strip(): u for u, i in items.items() if i.get('slot') == 'Socks'}
     for style, name in SOCK_SITE.items():
         uuid = by_name.get(html.unescape(name))
@@ -143,18 +210,57 @@ def site_data():
     return bats, socks, textures
 
 
-def bat_name(colour_map):
-    from dd_bat_names import BAT_NAMES
-    key = colour_map.removeprefix('batskin_').removesuffix('-color')
-    return BAT_NAMES.get(key) or _title(colour_map.removesuffix('-color').upper(), 'BATSKIN_')
+def bat_name(bat):
+    """What a bat skin is called and whose bat it is."""
+    import dd_bat_names
+    return dd_bat_names.BAT_NAMES.get(bat) or bat.title(), dd_bat_names.maker(bat)
+
+
+def bare_bats(romfs):
+    """{bat skin without a picture: (the name for one, item id)}."""
+    catalogue(romfs)
+    return {bat: (site_texture_name(bat), item) for bat, item in _BARE.get(str(romfs), {}).items()}
+
+
+def brands(romfs):
+    """{brand in small letters: (id, name with its ^r^)} of the install's item catalog."""
+    import re
+    try:
+        text = (Path(romfs) / 'FRONTEND' / 'RTTS' / 'INVENTORYDATA.XML').read_text(encoding='utf-8')
+    except OSError:
+        return {}
+    return {name.replace('^r^', '').strip().lower(): (int(number), name)
+            for number, name in re.findall(r'<brand id="(\d+)" name="([^"]*)"', text)}
+
+
+def site_rarities(sub):
+    """{name: rarity id} of one kind of unlockable on theshow.com."""
+    import html
+    import json
+    try:
+        rows = json.loads((SITE / 'unlockable.json').read_text(encoding='utf-8'))
+        return {plain(html.unescape(row.get('name') or '')): RARITY_IDS.get(row.get('rarity'), 4) for row in rows
+                if row.get('sub_category_id') == sub}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
 
 
 def catalogue(romfs):
     """{item id: fields} for every cosmetic the install has. Read once per romfs."""
+    if romfs is None:
+        return {}
     key = str(romfs)
     if key in _CACHE:
         return _CACHE[key]
     items = {}
+    pictured = {}
+    bare = {}
+    makers = brands(romfs)
+
+    def maker(name):
+        known = next((brand for brand in makers if f'{brand} '.startswith(f'{name.lower()} ')), '')   # Birdman (Bats)
+        return dict(zip(('brand_id', 'brand_name'), makers.get(known, (-1, ''))))
+
     live = Path(romfs) / 'CROSS' / 'LIVE'
     pictures = {p.stem.upper() for p in live.glob('*.WEBP')} if live.is_dir() else set()
     acc = Path(romfs) / 'PS4' / 'CHARACTERS' / 'MASTERFILES' / 'ACCESSORIES'
@@ -169,21 +275,20 @@ def catalogue(romfs):
             bits = [b.strip() for b in line.split(',')]
             if len(bits) < 10 or bits[0] != 'T' or bits[1] != 'SKIN' or bits[5] not in parts:
                 continue
-            skin = int(bits[2])
-            texture = parts[bits[5]].removesuffix('-color').upper()
-            alias = 'BATSKIN_' + PICTURE_ALIASES.get(texture.removeprefix('BATSKIN_'), '')
-            if texture not in pictures and alias in pictures:
-                texture = alias
+            skin, bat = int(bits[2]), parts[bits[5]].removeprefix('batskin_').removesuffix('-color')
+            own, alias = f'BATSKIN_{bat.upper()}', PICTURE_ALIASES.get(bat.upper(), '')
+            texture = next((picture for picture in (own, f'BATSKIN_{alias}', alias) if picture in pictures), '')
+            name, brand = bat_name(bat)
+            site = site_bats.get(texture) or site_bats.get(name, {})
+            if not texture and 'texture_name' not in site:
+                bare[bat] = BAT_BASE + skin
             items[BAT_BASE + skin] = dict(
-                name=bat_name(parts[bits[5]]) + ' Bat Skin', type_id=2, rarity_id=4, texture_name=texture,
-                style_name=bits[9], slot_type_id=BAT_SLOT, slot_type_name='Bat', sock_type_id=-1, brand_id=-1,
+                name=name, type_id=2, rarity_id=4, texture_name=texture or site_texture_name(bat),
+                style_name=bits[9], slot_type_id=BAT_SLOT, slot_type_name='Bat', sock_type_id=-1,
                 is_official=1, servoy_equipment_id=BAT_SKIN_STYLE + skin,
-                description='Equip this bat skin in Diamond Dynasty.')
-            site = site_bats.get(texture)
-            if site:
-                items[BAT_BASE + skin].update({k: v for k, v in site.items() if k != 'uuid'})
-                if not site['name'].lower().endswith('bat skin'):
-                    items[BAT_BASE + skin]['name'] = site['name'] + ' Bat Skin'
+                description='Equip this bat skin in Diamond Dynasty.', **maker(site.get('brand', brand)))
+            items[BAT_BASE + skin].update({k: v for k, v in site.items() if k not in ('uuid', 'brand')})
+            pictured[texture or own] = BAT_BASE + skin
     except OSError:
         pass
     # Socks: the game takes sock_type_id 1..23 (item +0x8c, main+0x4690a8; 0 or more is no socks) through a table
@@ -196,31 +301,38 @@ def catalogue(romfs):
         name = SOCK_NAMES.get(n) or ((_title(texture, 'SOCK_STANCE_') + ' Socks') if texture else f'Socks Style {n}')
         items[SOCK_BASE + n] = dict(
             name=name, type_id=2, rarity_id=4, texture_name=texture,
-            style_name='', slot_type_id=SOCK_SLOT, slot_type_name='Socks', sock_type_id=n, brand_id=-1,
+            style_name='', slot_type_id=SOCK_SLOT, slot_type_name='Socks', sock_type_id=n, **maker('Stance'),
             is_official=1, servoy_equipment_id=-1, description=f'Sock style {n}. Equip these socks in Diamond Dynasty.')
+        pictured[texture] = SOCK_BASE + n
         site = site_socks.get(n)
         if site:
-            items[SOCK_BASE + n].update({k: v for k, v in site.items() if k != 'uuid'})
+            items[SOCK_BASE + n].update({k: v for k, v in site.items() if k not in ('uuid', 'brand')})
             if not site.get('texture_name') or (n in GAME_PICTURE_FIRST and texture):
                 items[SOCK_BASE + n]['texture_name'] = texture
-    for n, texture in enumerate(sorted(p for p in pictures if p.startswith('ICON_') and p.endswith('_LG'))):
-        items[ICON_BASE + n] = dict(name=_title(texture, 'ICON_', '_LG') + ' Icon', type_id=7, rarity_id=4,
-                                    texture_name='', texture_name_lg=texture, sub_category_id=10005,
-                                    category_id=0, unlock_id=0, unlock_id2=0)
-    for n, texture in enumerate(sorted(p for p in pictures if p.startswith('PROFILEBANNER_') and p.endswith('_SM'))):
-        items[BANNER_BASE + n] = dict(name=_title(texture, 'PROFILEBANNER_', '_SM') + ' Banner', type_id=7,
-                                      rarity_id=4, texture_name='', texture_name_sm=texture, sub_category_id=10006,
-                                      category_id=0, unlock_id=0, unlock_id2=0)
+    for base, prefix, end, sub, tab, names in zip((ICON_BASE, BANNER_BASE), ('ICON_', 'PROFILEBANNER_'), ('_LG', '_SM'),
+                                                  (10005, 10006), ('Icons', 'Banners'), dd_looks.names()):
+        for n, texture in enumerate(sorted(p for p in pictures if p.startswith(prefix) and p.endswith(end))):
+            name, rarity = names.get(texture.removeprefix(prefix).removesuffix(end), ('', 0))
+            if name:
+                items[base + n] = dict(name=plain(name), type_id=7, rarity_id=rarity,
+                                       texture_name=texture if end == '_SM' else texture.removesuffix(end),
+                                       category_id=LOOKS_CATEGORY, category_name='Universal Profile',
+                                       sub_category_id=sub, sub_category_name=tab, unlock_id=0, unlock_id2=0,
+                                       **{f'texture_name{end.lower()}': texture})
+                pictured[texture] = base + n
+    site_names = {name.lower(): (name, rarity) for name, rarity in site_rarities(UNIFORM_SUB).items()}
     for uni in uniforms(romfs):
-        art = 'UNI_%s-%s' % (uni['teamabb'], str(uni['assetname']).upper())
-        if art not in pictures:
-            wbc = 'UNI_WBC_%s_%s' % (uni['teamabb'], 'HOME' if uni.get('home_away') else 'AWAY')
-            art = wbc if wbc in pictures else ''
+        art, name = uniform_art(uni, pictures), uniform_name(uni)
+        if uni['id'] in NEGRO_LEAGUES:
+            _, art, name = NEGRO_LEAGUES[uni['id']]
+        art, name = SPECIAL_UNIFORMS.get(uni['id'], (art, name))
+        minor = str(uni.get('uniform_path')).startswith('AA')
+        name, rarity = site_names.get(plain(name).lower(), (name, 2 if minor else 4))
         items[UNIFORM_BASE + uni['id']] = dict(
-            name=f"{uni.get('teamname') or uni['teamabb']} {uni.get('dpy_name') or uni['assetname']}".strip(),
-            type_id=7, rarity_id=4, texture_name=art, sub_texture_name=art, category_id=UNIFORM_CATEGORY,
-            sub_category_id=UNIFORM_SUB, unlock_id=uni['gameid'], unlock_id2=uni['id'],
+            name=name, type_id=7, rarity_id=rarity, texture_name=art, sub_texture_name=art,
+            category_id=UNIFORM_CATEGORY, sub_category_id=UNIFORM_SUB, unlock_id=uni['gameid'], unlock_id2=uni['id'],
             description='Equip this uniform in Diamond Dynasty.')
+        pictured.setdefault(art, UNIFORM_BASE + uni['id'])
     for index, fields in stadium_sounds(romfs).items():
         items[SOUND_BASE + index] = dict(fields, type_id=7, category_id=SOUND_CATEGORY, sub_category_id=SOUND_CATEGORY,
                                          unlock_id=index, unlock_id2=0, texture_name='', sub_texture_name='',
@@ -230,15 +342,102 @@ def catalogue(romfs):
             items[base + number] = dict(fields, type_id=7, category_id=SOUND_CATEGORY, sub_category_id=sub,
                                         unlock_id=number, unlock_id2=0, texture_name='', sub_texture_name='',
                                         description='The announcer calls your home runs with this in Diamond Dynasty.')
+    pictured.update((fields['name'], item) for item, fields in items.items())
+    pictured.pop('', None)
+    _INDEX[key] = pictured
+    _BARE[key] = bare
     _CACHE[key] = items
     return items
 
 
+def like(romfs, *pictures):
+    """The id of the install's item with one of these pictures or names, or None."""
+    catalogue(romfs)
+    index = _INDEX.get(str(romfs), {})
+    return next((index[picture] for picture in pictures if picture in index), None)
+
+
 _UNIS = {}
+MINI_SEASONS = 'MINIS/'         # the folder of its CPU clubs' uniforms: in SDS's shop, but hidden in the game's list
+# Where the game's list of uniforms calls a club or a uniform otherwise than SDS's shop.
+UNIFORM_CLUBS = {
+    'St Louis Cardinals': 'St. Louis Cardinals', 'Sacramento Athletics': 'Athletics', 'Czech Republic': 'Czechia',
+    'Worcestor Red Sox': 'Worcester Red Sox', 'Albeuquerque Isotopes': 'Albuquerque Isotopes', 'Columbia': 'Colombia',
+    'Taipei': 'Chinese Taipei', 'United States': 'USA', 'Dominican Rep': 'Dominican Republic',
+    'Frisco Rough Riders': 'Frisco RoughRiders', 'Midland Rock Hounds': 'Midland RockHounds',
+    'Akron Rubberducks': 'Akron RubberDucks', 'Pasture Retired': 'New York Yankees'}
+# Whose pictures go by another name than their uniforms: some of a club's, or all of those in a folder.
+UNIFORM_PICTURES = {'ATH': 'ATHLETICS', 'LAA': 'ANGELS', 'LAD': 'DODGERS', 'MIN': 'TWINS', 'SF': 'GIANTS',
+                    'RET': 'JETER'}
+UNIFORM_FOLDERS = {
+    'AAA/COL': 'COLUMBUS', 'AA/BOW': 'BOW', 'AA/MIS': 'MIS', 'AA/TNS': 'TNS',
+    'MINIS/CAIRO': 'CAI', 'MINIS/LICHT': 'LIW', 'MINIS/LIMA': 'LIM', 'MINIS/LONDON': 'LON', 'MINIS/NEWORL': 'NOP',
+    'MINIS/SEOUL': 'SS', 'MINIS/TOKYO': 'TOK'}
+# {number: (picture, SDS's name)}
+SPECIAL_UNIFORMS = {
+    530: ('UNI_FUTURES-AL', 'American League All-Star Futures Game'),
+    533: ('UNI_FUTURES-NL', 'National League All-Star Futures Game'),
+    655: ('UNI_KOTH-HOME', 'King of the Swing'),
+    789: ('UNI_LIGHTNING-HOME', 'Lightning Home'),
+    790: ('UNI_MOONSHOT', 'Moonshot'),
+    792: ('UNI_3PCSUIT', '3-Piece Suit'),
+    796: ('UNI_LIGHTNING-AWAY', 'Lightning Road'),
+    798: ('UNI_STARSSTRIPES-HOME', 'Stars & Stripes'),
+    815: ('UNI_SHARK-HOME', 'Shark'),
+    816: ('UNI_JESTER-HOME', 'Jester'),
+    818: ('UNI_HOLIDAY-HOME', 'Holiday'),
+    819: ('UNI_CHICKEN-HOME', 'Birds'),
+    906: ('UNI_LAD-CC1H', 'Los Angeles Dodgers City Connect 2021'),
+    1348: ('UNI_MIS-ALTH', 'Columbus Clingstones Home Alternate'),
+}
+UNIFORM_KINDS = {'MLB July 4th': '2026 4th of July', 'Field of Dreams 26': 'Field of Dreams',
+                 'Alternate 2 OP': 'Alternate 2 Orange Pants', 'Away': 'Road'}
+# What the minor league clubs call themselves on their Copa de la Diversion uniforms, by their folders.
+COPAS = dict(club.split('=') for club in (
+    'ABQ=Mariachis de Nuevo Mexico|AKR=Perros Calientes de Akron|ALT=Peces Dorados de Altoona|'
+    'AMA=Pointy Boots de Amarillo|ARK=Diamantes de Arkansas|BOW=Cangrejos Fantasmas de Chesapeake|BUF=Luces de Buffalo|'
+    'CC=Corpus Christi Dia de Los Hooks|CHA=Montanas de Chattanooga|DUR=Toros Bravos de Durham|ELP=El Paso Matachines|'
+    'ERI=Erie Pinatas|FRI=Quesos de Frisco|GWN=Xolos de Gwinnett|HBG=Playeros de Harrisburg|HFD=Chivos de Hartford|'
+    'IOW=Demonios de Des Moines|LHV=Lehigh Valley Coquis|LOU=Murcielagos de Louisville|LV=Las Vegas Reyes de Plata|'
+    'MEM=Memphis Musica|MID=Midland Amigos|NAS=Vihuelas de Nashville|NOR=Caballitos del Mar de Norfolk|'
+    'OKC=Cielo Azul de Oklahoma City|PNS=Pensacola Pok-Ta-Pok|RCT=Lunaticos de Rocket City|REA=Luchadores de Reading|'
+    'RIC=Ardillas Voladoras de Richmond|RR=Chupacabras de Round Rock|SA=Flying Chanclas de San Antonio|'
+    'SAC=Dorados de Sacramento|SL=Abejas del Lago Salado|SOM=Zorros de Somerset|STP=Santos de San Pablo|'
+    'SUG=Payasos del Rodeo de Sugar Land|SWB=Vejigantes|SYR=Congueros de Syracuse|TAC=Familia de Tacoma|'
+    'WCH=Tumba Vacas de Wichita|WOR=Wepas de Worcester').split('|'))
+
+
+def uniform_art(uni, pictures):
+    """The picture of a uniform in the game's files, or ''. Costumes ("chicken/home") have theirs without a club, and
+    colleges none: two share the letters of a club. An "Alternate 1" was "Theme 1" when its picture was made."""
+    club, kind, folder = uni['teamabb'], str(uni['assetname']).upper(), str(uni.get('uniform_path'))
+    if folder.startswith('NCAA/'):
+        return ''
+    names = (f'UNI_{UNIFORM_FOLDERS.get(folder)}-{kind}', f'UNI_{club}-{kind}',
+             f'UNI_{UNIFORM_PICTURES.get(club)}-{kind}', f'UNI_{club}-THM1' if kind == 'ALT1' else '',
+             f"UNI_WBC_{club}_{'HOME' if uni.get('home_away') else 'AWAY'}",
+             f"UNI_{kind.replace('/', '-')}", f"UNI_{kind.partition('/')[0]}")
+    return next((name for name in names if name in pictures), '')
+
+
+def uniform_name(uni):
+    """SDS's name of a uniform out of the game's list."""
+    club, kind = uni.get('teamname') or uni['teamabb'], uni.get('dpy_name') or uni['assetname']
+    kind = UNIFORM_KINDS.get(kind, 'Alternate' + kind[3:] if kind.startswith('Alt ') else kind)
+    if uni['teamabb'] == 'AD':                          # the costumes: "Actor Dudes", "Journey On Fire"
+        return kind.removeprefix('Journey ').removeprefix('Jouney ')
+    if kind == 'Copa':
+        return f"{COPAS.get(str(uni.get('uniform_path')).rpartition('/')[2], club)} - Copa de la Diversion"
+    half = club[:len(club) // 2]
+    if club == f'{half} {half}':                        # "Japan Japan": the World Baseball Classic's
+        return f'WBC Team {UNIFORM_CLUBS.get(half, half)} {kind}'
+    if club == 'Cleveland Guardians' and kind[-4:].isdecimal() and kind[-4:] < '2022':
+        club = 'Cleveland'
+    return ' '.join(f'{UNIFORM_CLUBS.get(club, club)} {kind}'.split())
 
 
 def uniforms(romfs):
-    """The uniforms of the install's FRONTEND/UNIFORMS/MLBUNIS.JSON that menus show, in file order."""
+    """The uniforms of the install's FRONTEND/UNIFORMS/MLBUNIS.JSON that menus or SDS's shop show, in file order."""
     key = str(romfs)
     if key not in _UNIS:
         import json
@@ -247,10 +446,21 @@ def uniforms(romfs):
             rows = json.loads(path.read_bytes().decode('utf-8-sig')).get('uniforms', [])
         except (OSError, ValueError, AttributeError):
             rows = []
-        _UNIS[key] = [u for u in rows if isinstance(u, dict) and not u.get('hideInFE')
-                      and isinstance(u.get('id'), int) and isinstance(u.get('gameid'), int) and u.get('teamabb')]
+        _UNIS[key] = [u for u in rows if isinstance(u, dict) and isinstance(u.get('id'), int)
+                      and isinstance(u.get('gameid'), int) and u.get('teamabb')
+                      and (not u.get('hideInFE') or u['id'] in NEGRO_LEAGUES
+                           or str(u.get('uniform_path')).startswith(MINI_SEASONS))]
     return _UNIS[key]
 
+
+def wardrobe(romfs, club):
+    """What a uniform choice pack offers: the club's throwback and alternate uniforms, the home ones first, without City
+    Connect and those of special days."""
+    import re
+    rows = [uni for uni in uniforms(romfs) if uni['gameid'] == club
+            and re.match('tb|alt(?!ws)|hmred', uni['assetname'], re.IGNORECASE)]
+    return [UNIFORM_BASE + uni['id'] for uni in
+            sorted(rows, key=lambda uni: (not uni.get('home_away'), uniform_name(uni)))]
 
 
 # theshow.com sells some stadium sounds under other names than the game's sample (matched by hand from the names, not
@@ -345,8 +555,9 @@ def stadium_sounds(romfs):
         index = SOUND_SITE_NAMES.get(name, by_key.get(_sound_key(name)))
         if index in files and index not in out:
             out[index] = dict(name=plain(name), rarity_id=RARITY_IDS.get(item.get('rarity'), 2))
+    known = {index: name for name, index in SOUND_SITE_NAMES.items()}
     for index, name in files.items():
-        out.setdefault(index, dict(name=plain(_title(_sound_key_title(name), '')), rarity_id=2))
+        out.setdefault(index, dict(name=known.get(index) or plain(_title(_sound_key_title(name), '')), rarity_id=2))
     _SOUNDS[key] = dict(sorted(out.items()))
     return _SOUNDS[key]
 
@@ -438,13 +649,21 @@ SPECIAL = {'Bat': lambda f: f.get('slot_type_id') == BAT_SLOT, 'Socks': lambda f
                HR_RESULT_SUB, HIT_CALL_SUB)}
 
 
+def card(item, fields):
+    """An item's fields as the menus' cards take them."""
+    fields = dict(fields, id=item, item_id=item, uuid=f'00000000-0026-4000-8000-{item:012d}', captained=-1,
+                  quick_sell_value=0, game_mode='DD', is_live_set=0)
+    if fields.get('category_id') == SOUND_CATEGORY:
+        fields['texture_name'] = SOUND_PICTURES[fields['sub_category_id']]
+    return fields
+
+
 def full(item, fields):
-    return dict(fields, id=item, item_id=item, uuid=f'00000000-0026-4000-8000-{item:012d}', captained=0,
-                quick_sell_value=0, game_mode='DD', is_live_set=0, quantity=1, no_sell=1, is_new=0)
+    return dict(card(item, fields), quantity=1, no_sell=-1, is_new=0)
 
 
 def listing(romfs, kind, special=None):
-    """The owned cosmetics of one filter_type ('Equipment' or 'Unlockable'), optionally one filter_special."""
+    """The cosmetics of one filter_type ('Equipment' or 'Unlockable'), optionally one filter_special."""
     type_id = {'Equipment': 2, 'Unlockable': 7}.get(kind)
     if special in (None, '', 'Default', 'All'):
         test = lambda f: True
@@ -452,8 +671,63 @@ def listing(romfs, kind, special=None):
         test = SPECIAL.get(special)
         if test is None:
             return []
-    return [full(item, fields) for item, fields in sorted(catalogue(romfs).items())
+    rows = [(item, fields) for item, fields in sorted(catalogue(romfs).items())
             if fields['type_id'] == type_id and test(fields)]
+    if special in ('Icons', 'Banners'):
+        rows.sort(key=lambda row: row[1]['name'].casefold())
+    return [full(item, fields) for item, fields in rows]
+
+
+# The tabs of My Unlockables and My Equipment, by the names the game's own screens ask for.
+TABS = {'Unlockable': ('Icons', 'Banners', 'Uniforms', 'Stadium Sounds', 'Home Run Calls'),
+        'Equipment': ('Bat', 'Socks')}
+
+
+def owned(dd):
+    """{item id: (copies, how many of them no-sell)} of the install's items that packs and rewards gave."""
+    import dd_economy
+    counts = {}
+    for key, count in dd.state.get('owned_items', {}).items():
+        item = dd_economy.install_item(dd, int(key))
+        if count > 0 and item is not None:
+            copies, locked = counts.get(item, (0, 0))
+            counts[item] = copies + count, locked + dd.state.get('no_sell_items', {}).get(key, 0)
+    return counts
+
+
+def parks(dd):
+    """The game's numbers of the parks that packs and rewards gave."""
+    import dd_economy
+    pictures = {dd_economy.ITEMS[int(key)][3] for key, count in dd.state.get('owned_items', {}).items()
+                if count > 0 and int(key) in dd_economy.ITEMS}
+    return sorted(PARKS[picture] for picture in pictures & PARKS.keys())
+
+
+def collection(dd, romfs, params, everything):
+    """inventory.view_collection for equipment and unlockables -> the <response>. Without a filter_special (My
+    Collection's own entries) the first tab is shown. Unless all of them are unlocked, only what a reward or a pack gave
+    is there."""
+    from dd import ET, node
+    from dd_economy import sale_mark
+    tabs = TABS[params['filter_type']]
+    tab = params.get('filter_special') or tabs[0]
+    rows = listing(romfs, params['filter_type'], tab)
+    if not everything:
+        have = owned(dd)
+        rows = [dict(row, quantity=have[row['id']][0], no_sell=sale_mark(have[row['id']][1]))
+                for row in rows if row['id'] in have]
+    response = ET.Element('response')
+    items = node(response, 'items', count=len(rows), total=len(rows), page=1, pages=1, items_collected=len(rows),
+                 items_total=len(rows))
+    if not int(params.get('counts_only') or 0):
+        for row in rows:
+            node(items, 'item', **row)
+    filters = node(response, 'dynamic_filters')
+    dd.card_filter(filters, 'filter_special', 'filter_special', 'Special', tabs, tab)
+    dd.card_filter(filters, 'filter_type', 'filter_type', 'Type', [params['filter_type']], params['filter_type'],
+                   read_only=True)
+    dd.card_filter(filters, 'filter_series', 'filter_series', 'Series', ['Default'], 'Default', read_only=True)
+    return response
 
 
 # ---- the game's item catalog ----------------------------------------------------------------------------------------
@@ -490,7 +764,7 @@ def catalog_lines(romfs):
     return lines
 
 
-def install_catalog(romfs, log=print, enabled=True):
+def install_catalog(romfs, log=print):
     """Put the equipment into INVENTORYDATA.XML (or take it out when there is none to add). -> items in the file."""
     import os
     path = Path(romfs) / 'FRONTEND' / 'RTTS' / 'INVENTORYDATA.XML'
@@ -505,7 +779,7 @@ def install_catalog(romfs, log=print, enabled=True):
         a = text.rindex('\n', 0, text.index(start)) + 1
         b = text.index('\n', text.index(end)) + 1
         text = text[:a] + text[b:]
-    lines = catalog_lines(romfs) if enabled else []
+    lines = catalog_lines(romfs)
     if lines:
         i = text.rindex('</items>')
         i = text.rindex('\n', 0, i) + 1

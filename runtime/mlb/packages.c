@@ -148,7 +148,8 @@ static int server_start(void) {
         return 0;
     }
     // What the server needs to know, on its standard input: the game files it reads the item catalog from, the folder
-    // for the player's packs and the certificate, and its log. Then "start".
+    // for the player's packs and the certificate, and its log. "logos 1" when the game has the patch set dd_logos: then
+    // the server writes a Diamond Dynasty club's logos as they are (tools/packages/dd_logo.py). Then "start".
     const RtConfig *rc = rt_config();
     const char *log_path = rt_log_path();
     snprintf(data, sizeof data, "%s" PATH_SEP "offline-packages", rc->profile);
@@ -156,7 +157,9 @@ static int server_start(void) {
     if (log_path && plat_last_sep(log_path))
         snprintf(logf, sizeof logf, "%.*s" PATH_SEP "packages-server.log", (int)(plat_last_sep(log_path) - log_path), log_path);
     else snprintf(logf, sizeof logf, "%s" PATH_SEP "server.log", data);
-    int n = snprintf(conf, sizeof conf, "romfs %s\ndata %s\nlog %s\nstart\n", rc->romfs, data, logf);
+    const char *own = cfg_get("MLB_DD_LOGOS");   // the set's switch, as rt_patches_init reads it later
+    int n = snprintf(conf, sizeof conf, "romfs %s\ndata %s\nlog %s\n%sstart\n", rc->romfs, data, logf,
+                     rt_patch_set("dd_logos") >= 0 && !(own && !strcmp(own, "0")) ? "logos 1\n" : "");
     plat_event_init(&ready.done, 1, 0);
     if (!plat_child_write(child, conf, (size_t)n) || !plat_thread_spawn(read_ready, child, "packages server", 0)) {
         rt_log("packages: the server did not take its settings; the game stays offline");

@@ -1,17 +1,19 @@
 """Build and serve local card-art texture archives for Show 26."""
 
 import argparse
+import contextlib
 import csv
 import hashlib
 import io
 import json
+import os
 import re
 import struct
+import time
 import unicodedata
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import urlsplit
 from xml.etree import ElementTree as ET
 from zipfile import ZIP_STORED, BadZipFile, ZipFile, ZipInfo
 
@@ -73,6 +75,9 @@ class Binding:
         return f'as_{self.handle}_{self.id}'
 
 
+GAME_LETTERS = {'Á': 'A', 'Ñ': 'N', 'á': 'a', 'é': 'e', 'í': 'i', 'ñ': 'n', 'ó': 'o', 'ú': 'u'}
+
+
 def web_binding(uuid, *, live_portrait=False):
     if not UUID.fullmatch(uuid):
         raise ValueError(f'invalid card art UUID: {uuid}')
@@ -81,6 +86,19 @@ def web_binding(uuid, *, live_portrait=False):
     tag = hashlib.sha256(uuid.encode('ascii')).hexdigest()[:16]
     handle = ('lp26_' if live_portrait else 'l26_') + tag
     return Binding(handle, int(uuid[:8], 16) & 0x3fffffff or 1, 0 if live_portrait else 4)
+
+
+def game_text(text):
+    """A first or last name as the game's own panels put it in a picture name (main+0x8e3dc0, then main+0x153a1b0)."""
+    raw = text.encode('utf-8')[:15]
+    raw = bytes(byte for byte in raw if byte not in b" \\.,`-'").lower()
+    name = re.sub(rb'([\xc2\xc3])([\x80-\xbf])', lambda pair: bytes([(pair[1][0] & 3) << 6 | pair[2][0] & 63]), raw)
+    return ''.join(GAME_LETTERS.get(char, ' ') if ord(char) > 127 else char for char in name.decode('latin-1'))
+
+
+def game_binding(first, last, item):
+    """The picture name the panels in a game look for. The menus take any name the server sends, so they use it too."""
+    return Binding(f'{game_text(last)}_{game_text(first)}', item, 4)
 
 
 def texture_hash(name):
@@ -201,8 +219,8 @@ class MountedRewardArt:
         if len(parts) > 1:
             self.faces['_'.join(parts[-2:])].append((file, binding))
 
-    def binding(self, name, series, club):
-        key = name, series, club
+    def binding(self, name, series, club, *, exact=False):
+        key = name, series, club, exact
         if key not in self.checked:
             first, _, last = name.partition(' ')
             stem = re.sub(r'[^A-Z0-9_]', '', unicodedata.normalize('NFKD', f'{last}_{first}'.upper()))
@@ -217,6 +235,10 @@ class MountedRewardArt:
 
             self.checked[key] = None
             options = self.faces[stem] + self.faces.get(REWARD_ART_STEM_ALIASES.get(stem), [])
+            if exact:
+                # A roster portrait should only be replaced by its own series and club.
+                prefixes = tuple(f'{prefix}_{tag}_' for tag in club_tokens) if prefix else ()
+                options = [entry for entry in options if entry[1].handle.upper().startswith(prefixes)]
             for file, binding in sorted(options, key=order):
                 if binding.id is None:
                     if self.portraits.binding(binding.handle) is None:
@@ -333,122 +355,159 @@ def live_roster_bindings(roster, rows, bindings, portraits):
     return result
 
 
+def packed_archive(path, packed, binding):
+    """A card's packed picture as the game keeps it: one file in a ZIP, under the name that the game looks for."""
+    if path.stat().st_size > MAX_ZIP:
+        raise ValueError('oversize texture archive')
+    data = path.read_bytes()
+    webp = read_texture_webp(data, packed)
+    return data if binding == packed else texture_archive(binding.name, webp)
+
+
+def dated_files(folder):
+    """Name -> (size, date) of the files in a folder. On Windows the folder itself says it, so none is opened."""
+    with os.scandir(folder) as entries:
+        found = [(entry.name, entry.stat(follow_symlinks=False)) for entry in entries
+                 if entry.is_file(follow_symlinks=False)]
+    return {name: (info.st_size, info.st_mtime_ns) for name, info in found}
+
+
+class TextureCache:
+    """The pictures that the game has downloaded, and its list of them (profile/cache/0). The game reads both as it
+    starts, so they are complete before the server says that it is ready. For that the game waits 30 seconds
+    (packages.c), and reading all pictures takes as long on a PC that was just switched on: only new ones are read."""
+
+    def __init__(self, folder):
+        self.index, self.folder = folder / 'TEXTURE_CACHE.XML', folder / 'UI_DOWNLOAD'
+        if any(path.is_symlink() or path.is_junction() for path in (folder, self.folder, self.index)):
+            raise ValueError('linked texture cache')
+        self.folder.mkdir(parents=True, exist_ok=True)
+        try:
+            rows = ET.parse(self.index).getroot().findall('file')
+        except (FileNotFoundError, ET.ParseError):
+            rows = []
+        self.rows = {row.get('name'): (row.get('id'), row.get('md5')) for row in rows}
+        self.files = {name.upper(): found for name, found in dated_files(self.folder).items()}
+        self.before, self.written = dict(self.rows), 0
+
+    def keep(self, names):
+        """Drop all other pictures: the game sees no more than NATIVE_CACHE_SLOTS files."""
+        for file in self.files.keys() - {cache_filename(name) for name in names}:
+            with contextlib.suppress(OSError):
+                (self.folder / file).unlink()
+        self.rows = {name: self.rows[name] for name in names if name in self.rows}
+
+    def find(self, name, identifier, size, *, date=0, checksum=None):
+        """The MD5 of a picture that is there with this number and size, since `date` or with this `checksum`."""
+        number, md5 = self.rows.get(name, (None, None))
+        there, written = self.files.get(cache_filename(name), (None, 0))
+        current = number == str(identifier) and there == size and written >= date and checksum in (None, md5)
+        return md5 if current else None
+
+    def put(self, name, identifier, data):
+        write_atomic(self.folder / cache_filename(name), data)
+        self.rows[name] = str(identifier), hashlib.md5(data, usedforsecurity=False).hexdigest()
+        self.written += 1
+        return self.rows[name][1]
+
+    def close(self):
+        """Write the list, after the pictures in it."""
+        if self.rows != self.before:
+            files = ET.Element('files')
+            for name, (identifier, md5) in self.rows.items():
+                ET.SubElement(files, 'file', name=name, id=identifier, md5=md5)
+            write_atomic(self.index, ET.tostring(files, encoding='utf-8', xml_declaration=True))
+
+
 @dataclass
 class ArtBundle:
     bindings: dict
-    downloads: dict
     textures: str = ''
+    count: int = 0          # pictures in the cache and in `textures`
+    late: int = 0           # left for the next start, for want of time
+    over: int = 0           # left out: more than the game keeps
     roster_bindings: dict = field(default_factory=dict)
     display_bindings: dict = field(default_factory=dict)
-    extra_names: set = field(default_factory=set)
     mounted_rewards: MountedRewardArt | None = None
 
-    def seed_cache(self, download):
-        if not self.textures:
-            return 0
-        index = download / 'TEXTURE_CACHE.XML'
-        cache = download / 'UI_DOWNLOAD'
-        if (download.is_symlink() or download.is_junction() or cache.is_symlink()
-                or cache.is_junction() or index.is_symlink()):
-            raise ValueError('linked texture cache')
-        try:
-            files = ET.parse(index).getroot()
-        except FileNotFoundError:
-            files = ET.Element('files')
-        if files.tag != 'files':
-            raise ValueError('unexpected texture cache index')
-        indexed = {row.get('name'): row for row in files.findall('file') if row.get('name')}
-        textures = ET.fromstring(self.textures).findall('texture')
-        # Leave any hash collisions for the title's normal downloader.
-        wanted = {row.attrib['name']: cache_filename(row.attrib['name']) for row in textures}
-        names = wanted.keys() | {name for name, row in indexed.items() if row.get('md5') and name.isascii()}
-        keys = Counter(cache_filename(name) for name in names)
-        cache.mkdir(parents=True, exist_ok=True)
-        existing = {path.name.upper() for path in cache.glob('CACHE_*')}
-        if len(existing | {key for key in wanted.values() if keys[key] == 1}) > NATIVE_CACHE_SLOTS:
-            raise ValueError('texture cache would exceed the native file limit')
-        written = 0
-        changed_index = False
-        for texture in textures:
-            attrs = {key: texture.attrib[key] for key in ('name', 'id', 'md5')}
-            name = attrs['name']
-            key = wanted[name]
-            archive = cache / key
-            if keys[key] > 1 or archive.is_symlink():
-                continue
-            data = self.downloads[urlsplit(texture.attrib['content_url']).path]
-            # Read the bytes even if the index agrees, since a previous run
-            # may have stopped between writing the archive and the index.
-            current = (key in existing and archive.stat().st_size == len(data)
-                       and archive.read_bytes() == data)
-            if not current:
-                write_atomic(archive, data)
-                written += 1
-            row = indexed.get(name)
-            if row is None:
-                ET.SubElement(files, 'file', attrs)
-                changed_index = True
-            elif row.attrib != attrs:
-                row.attrib.update(attrs)
-                changed_index = True
-        if changed_index:
-            write_atomic(index, ET.tostring(files, encoding='utf-8', xml_declaration=True))
-        return written
-
     @classmethod
-    def load(cls, root, *, app0=None, coverage=COVERAGE, active=None, roster=(), identities=(), display_only=(),
-             port=10443, log=print, extra_textures=()):
+    def load(cls, root, cache, *, app0=None, coverage=COVERAGE, active=None, roster=(), identities=(),
+             display_only=(), port=10443, log=print, extra_textures=(), names=None, until=None):
+        """The packed pictures in `root`, put into the game's cache. `names`: the names that the game looks for, by
+        card, the most important first. `until`: the time.monotonic() after which no more are read."""
         portraits = MountedPortraits(app0) if app0 is not None else None
         rows = read_coverage(coverage)
         bindings = native_bindings(app0, rows, active, portraits) if portraits is not None else {}
-        bundle = cls(bindings, {})
+        bundle = cls(bindings)
         if portraits is not None and display_only:
             bundle.display_bindings = native_bindings(app0, rows, display_only, portraits, require_roster=False)
-        textures = ET.Element('textures')
         webps = list((app0 / 'CROSS' / 'LIVE').glob('*.WEBP')) if app0 is not None else []
         if portraits is not None:
             bundle.mounted_rewards = MountedRewardArt(portraits, webps)
         hashes = {texture_hash(path.stem) for path in webps if path.stem.isascii()}
         if portraits is not None and identities:
             bindings.update(placeholder_bindings(rows, active, identities, portraits, webps))
-        for path in sorted(root.glob('*.zip')):
-            live_portrait = path.stem.endswith('-live')
-            uuid = path.stem.removesuffix('-live')
-            if uuid in bindings or (active is not None and uuid not in active):
+
+        names, files, cards, extras = names or {}, dated_files(root), {}, []
+        order = {uuid: place for place, uuid in enumerate(names)}
+        for file in sorted((file for file in files if file.endswith('.zip')),
+                           key=lambda file: (order.get(file[:32], len(order)), file)):
+            live_portrait = file.endswith('-live.zip')
+            uuid = file.removesuffix('.zip').removesuffix('-live')
+            if uuid in bindings or uuid in cards or (active is not None and uuid not in active):
                 continue
             try:
-                binding = web_binding(uuid, live_portrait=live_portrait)
-                key = texture_hash(binding.name)
-                if key in hashes:
+                packed = binding = web_binding(uuid, live_portrait=live_portrait)
+                if not live_portrait and texture_hash(names.get(uuid, packed).name) not in hashes:
+                    binding = names.get(uuid, packed)       # with another name the menus still show it
+                if texture_hash(binding.name) in hashes:
                     raise ValueError('duplicate native texture hash')
-                if path.stat().st_size > MAX_ZIP:
-                    raise ValueError('oversize texture archive')
-                data = path.read_bytes()
-                read_texture_webp(data, binding)
-            except (BadZipFile, OSError, RuntimeError, ValueError) as error:
-                log(f'card art skipped {path.name}: {error}')
+            except ValueError as error:
+                log(f'card art skipped {file}: {error}')
                 continue
-            checksum = hashlib.md5(data, usedforsecurity=False).hexdigest()
-            route = f'{ROUTE}{path.stem}-{checksum}.zip'
-            ET.SubElement(textures, 'texture', name=binding.name, id=str(binding.id),
-                          md5=checksum, content_url=f'https://localhost:{port}{route}')
-            hashes.add(key)
-            bundle.bindings[uuid] = binding
-            bundle.downloads[route] = data
+            hashes.add(texture_hash(binding.name))
+            cards[uuid] = file, packed, binding
         for name, identifier, webp in extra_textures:
-            key = texture_hash(name)
-            if key in hashes:
-                log(f'local texture skipped {name}: duplicate texture hash')
+            try:
+                if texture_hash(name) in hashes:
+                    raise ValueError('duplicate texture hash')
+                extras.append((name, identifier, texture_archive(name, webp)))
+            except ValueError as error:
+                log(f'local texture skipped {name}: {error}')
                 continue
-            data = texture_archive(name, webp)
-            checksum = hashlib.md5(data, usedforsecurity=False).hexdigest()
-            route = f'{ROUTE}{name}-{checksum}.zip'
-            ET.SubElement(textures, 'texture', name=name, id=str(identifier), md5=checksum,
-                          content_url=f'https://localhost:{port}{route}')
-            hashes.add(key)
-            bundle.extra_names.add(name)
-            bundle.downloads[route] = data
-        if bundle.downloads:
+            hashes.add(texture_hash(name))
+        room = NATIVE_CACHE_SLOTS - len(extras)
+        bundle.over = max(0, len(cards) - room)
+        cards = dict(list(cards.items())[:room])
+        cache.keep([name for name, _, _ in extras] + [binding.name for _, _, binding in cards.values()])
+
+        textures = ET.Element('textures')
+
+        def listed(name, identifier, md5):
+            ET.SubElement(textures, 'texture', name=name, id=str(identifier), md5=md5,
+                          content_url=f'https://localhost:{port}{ROUTE}{name}-{md5}.zip')
+
+        for name, identifier, data in extras:
+            md5 = hashlib.md5(data, usedforsecurity=False).hexdigest()
+            listed(name, identifier, cache.find(name, identifier, len(data), checksum=md5)
+                   or cache.put(name, identifier, data))
+        for uuid, (file, packed, binding) in cards.items():
+            size, date = files[file]
+            size += 2 * (len(binding.name) - len(packed.name))          # the ZIP has the name twice
+            md5 = cache.find(binding.name, binding.id, size, date=date)
+            if md5 is None and until is not None and time.monotonic() > until:
+                bundle.late += 1
+                continue
+            try:
+                md5 = md5 or cache.put(binding.name, binding.id, packed_archive(root / file, packed, binding))
+            except (BadZipFile, OSError, RuntimeError, ValueError) as error:
+                log(f'card art skipped {file}: {error}')
+                continue
+            listed(binding.name, binding.id, md5)
+            bindings[uuid] = binding
+        cache.close()
+        bundle.count = len(textures)
+        if bundle.count:
             bundle.textures = ET.tostring(textures, encoding='unicode')
         if portraits is not None:
             bundle.roster_bindings = live_roster_bindings(roster, rows, bindings, portraits)

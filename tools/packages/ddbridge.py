@@ -19,7 +19,8 @@ win; then <data>/dd-settings.json (all optional):
   {"max_stubs": false}        true (or a number): the wallet always shows that many Stubs (true: 9,999,999); buying
                               still works and never lowers it
   {"unlock_all_cards": false} true: every card can go in the squad without owning it (show26-pc's option)
-  {"unlock_all_stadiums": true} every stadium can be picked for Diamond Dynasty games; false: none bought (as show26-pc)
+  {"unlock_all_stadiums": true} every stadium can be picked for Diamond Dynasty games; false: those that packs and
+                              rewards gave
   {"card_list": true}         false: leave out the publisher's card list (fetch-cards.bat): Live cards only
   {"card_art": true}          false: no card pictures put into the game's cache or listed at login
   {"card_animations": false} true: publisher cards keep their animation number; without the animation's own
@@ -41,13 +42,13 @@ import time
 import xml.etree.ElementTree as ET
 import zipfile
 
-from core import log
+import login
+from core import log, read_cfg
 
 DD = None                   # dd.DiamondDynasty once init() loaded it
 SETTINGS = {}
 ROMFS = None                # the install's romfs (dd_cosmetics reads the equipment and unlockables from it)
 LOCK = threading.Lock()     # one DiamondDynasty, many connections: one request at a time
-ACCOUNT = (0x0123456789ABCDEF, 'OfflinePlayer')   # login.ACCOUNT; show26-pc uses the same account id
 TRACE = None                # <data>/dd-trace when tracing is on
 TRACE_N = [0]
 REPORTS = None              # folder for the game reports finished CPU games upload
@@ -56,8 +57,6 @@ ROSTER_FILES = {
     'DEFAULT_ROSTERS': ('roster.dat', ('PLAYERS.BIN', 'ROSTERS.BIN', 'STATS.BIN')),
 }
 ROSTERS = {}                # kind -> zip bytes, when roster_download is on
-DD_GAME = {'pending': False}   # a Diamond Dynasty game was started or reported: its post game is Diamond Dynasty's
-GAME_STARTS = ('game_player.create_game_and_join_server_cpu', 'raids.start_node')   # Diamond Dynasty games only
 
 # Request names whose fields this log keeps (show26-pc's olserver logs the same ones), to follow a session in the log.
 LOGGED = ('team_id', 'arena_team_id', 'squad_type', 'item_id', 'slot_from', 'slot_to', 'type', 'slot', 'game_type',
@@ -78,8 +77,9 @@ def error(message):
 
 # ---- start ------------------------------------------------------------------------------------------------------------
 
-def init(romfs, data):
-    """Load Diamond Dynasty from the install's roster files. Anything wrong: logged, and the server runs without it."""
+def init(romfs, data, until=None):
+    """Load Diamond Dynasty from the install's roster files. Anything wrong: logged, and the server runs without it.
+    `until`: the time.monotonic() after which card pictures are left for the next start."""
     global DD, SETTINGS, REPORTS, TRACE, ROMFS
     DD = None
     ROMFS = romfs
@@ -110,7 +110,7 @@ def init(romfs, data):
         return None
     try:
         import dd_cosmetics
-        dd_cosmetics.install_catalog(romfs, log, enabled=bool(SETTINGS.get('unlock_all_cosmetics', True)))
+        dd_cosmetics.install_catalog(romfs, log)
     except Exception as e:  # noqa: BLE001 (equipment is extra: never stop Diamond Dynasty over it)
         log(f'diamond dynasty: equipment catalog not changed ({e})')
     stats = romfs / 'FRONTEND' / 'STATS'
@@ -136,8 +136,10 @@ def init(romfs, data):
                                dd.load_clubs(stats, players),
                                unlock_setting=data / 'unlock-all-cards.json',
                                unlock_all_cards=None if unlock is None else bool(unlock))
+        DD.romfs = romfs
+        logos_ready(put_back=True)
         set_max_stubs(SETTINGS.get('max_stubs'))
-        art = load_card_art(records, identities, data.parent / 'cache' / '0')
+        art = load_card_art(records, identities, data.parent / 'cache' / '0', until)
         if art is not None:
             roster_art = live_card_art(art)
             DD.bind_card_art(art.bindings, roster_art)
@@ -145,6 +147,7 @@ def init(romfs, data):
                                     mounted_art=art.mounted_rewards)
         else:
             DD.bind_reward_metadata(records, identities.values(), {}, {})
+        dd.dd_affinity.adopt(DD)
         imported = sum(card.imported is not None for card in DD.cards.values())
         if records:
             log(f'diamond dynasty: card list: {imported} of {len(records)} cards on the install\'s roster')
@@ -164,14 +167,40 @@ def init(romfs, data):
     return DD
 
 
+def logos_ready(put_back=False):
+    """The club's own logos (dd_logo), before the game reads them."""
+    import dd_logo
+    try:
+        if put_back:
+            dd_logo.install(DD)
+        dd_logo.opened(DD)
+    except (OSError, ValueError) as e:
+        log(f'diamond dynasty: the club\'s logos not read ({e})')
+
+
+def save_logos(params, data):
+    """The Logo Editor's Save. The answer is a message: the game shows it, and keeps the new logos for the next game.
+    (Not with Fastball's patch set dd_logos: dd_logo.py.)"""
+    import dd_logo
+    try:
+        with LOCK:
+            DD.update_uniform(ET.Element('response'),
+                              {k: v for k, v in params.items() if k == 'uniform_favorite_colors'})
+            dd_logo.save(DD, data)
+    except (OSError, ValueError, AttributeError) as e:
+        log(f'diamond dynasty: logos not saved ({type(e).__name__}: {e})')
+        return error('The logo could not be saved.')
+    # with a club in the answer the game takes the logos as saved, and reads the file again
+    return dd_reply('arena_team.view', {}) if dd_logo.EXACT else error(dd_logo.SAVED)
+
+
 TEXTURES = {'xml': ''}       # <textures> for mlb_login.post_update: the card pictures seeded into the cache
 
 
 def cosmetic_textures():
-    """The theshow.com pictures of the equipment items (dd_cosmetics.site_data), as extra textures for the cache:
-    [(name, id, webp)], each made small enough for one cache archive."""
-    if not SETTINGS.get('unlock_all_cosmetics', True):
-        return []
+    """The theshow.com pictures of the equipment items (dd_cosmetics.site_data) and those drawn for the bats that have
+    none (dd_bat_pictures.py), as extra textures for the cache: [(name, id, webp)], each made small enough for one cache
+    archive."""
     try:
         import dd_cosmetics
         _, _, textures = dd_cosmetics.site_data()
@@ -193,31 +222,47 @@ def cosmetic_textures():
             out.append((name, ident, data))
         except Exception as e:  # noqa: BLE001
             log(f'diamond dynasty: equipment picture skipped {path.name} ({e})')
-    log(f'diamond dynasty: equipment pictures: {len(out)} from theshow.com')
+    fetched = len(out)
+    try:
+        bare = dd_cosmetics.bare_bats(DD.romfs)
+        if bare:
+            import dd_bat_pictures
+            out += [(*bare[bat], dd_bat_pictures.picture(design))
+                    for bat, design in dd_bat_pictures.designs(DD.romfs, bare).items()]
+    except Exception as e:  # noqa: BLE001
+        log(f'diamond dynasty: bat pictures not drawn ({type(e).__name__}: {e})')
+    log(f'diamond dynasty: equipment pictures: {fetched} from theshow.com, {len(out) - fetched} drawn')
     return out
 
 
-def load_card_art(records, identities, cache):
-    """The packed card pictures (fetch-cards.bat): bound to their cards, written into the game's texture cache
-    (show26-pc ArtBundle.seed_cache), and listed for the login reply. The game then finds every picture already
-    cached with the md5 the server names and downloads none (a download needs nn::socket calls Fastball lacks)."""
+def load_card_art(records, identities, cache, until=None):
+    """The packed card pictures (fetch-cards.bat): bound to their cards, written into the game's texture cache, and
+    listed for the login reply. The game then finds every picture already cached with the md5 the server names and
+    downloads none (a download needs nn::socket calls Fastball lacks)."""
     TEXTURES['xml'] = ''
     if not records or not SETTINGS.get('card_art', True):
         return None
     try:
-        from card_art_runtime import ArtBundle, PACKAGES
+        from card_art_runtime import ArtBundle, PACKAGES, TextureCache, game_binding
         if not any(PACKAGES.glob('*.zip')):
             return None
-        active = {card.imported['uuid'] for card in DD.cards.values() if card.imported is not None}
-        art = ArtBundle.load(PACKAGES, app0=None, active=active, roster=DD.local_cards.values(),
-                             identities=identities.values(), display_only={r['uuid'] for r in records} - active,
-                             port=10000, log=log, extra_textures=cosmetic_textures())
-        if not art.downloads:
+        mine = DD.owned(DD.state) if DD.has_team else ()
+        cards = sorted((card for card in DD.cards.values() if card.imported is not None),
+                       key=lambda card: (card.item not in mine, -card.rank))
+        names = {card.imported['uuid']: game_binding(card.first, card.last, card.item) for card in cards}
+        store = TextureCache(cache)
+        art = ArtBundle.load(PACKAGES, store, active=names.keys(), roster=DD.local_cards.values(),
+                             identities=identities.values(), display_only={r['uuid'] for r in records} - names.keys(),
+                             port=10000, log=log, extra_textures=cosmetic_textures(), names=names, until=until)
+        if not art.count:
             return None
-        written = art.seed_cache(cache)
         TEXTURES['xml'] = art.textures.replace('https://localhost:10000',
                                                'https://production.mlb26.mlbtheshow.net:10000')
-        log(f'diamond dynasty: card art: {len(art.downloads)} pictures, {written} newly written to {cache}')
+        log(f'diamond dynasty: card art: {art.count} pictures, {store.written} newly written to {cache}')
+        if art.late:
+            log(f'diamond dynasty: card art: {art.late} pictures are left for the next start, or it takes too long')
+        if art.over:
+            log(f'diamond dynasty: card art: {art.over} pictures left out, more than the game keeps')
         return art
     except Exception as e:      # noqa: BLE001  cards without pictures are better than no Diamond Dynasty
         log(f'diamond dynasty: card art not loaded, {type(e).__name__}: {e}')
@@ -248,10 +293,9 @@ def live_card_art(art):
     return result
 
 
-# The game's settings file: mlb.cfg beside mlb.exe (<install>), one KEY=VALUE a line, MLB_X / TOTK_X / X the same key
-# (runtime/mlb/cfg.c). The setup's Diamond Dynasty option writes MLB_DIAMOND_DYNASTY=1 there, and the in-game menu's
-# Diamond Dynasty tab (F1) the rest. A key set there wins over dd-settings.json, which keeps only what the menu doesn't
-# show (short_quest_games, trace).
+# The keys of mlb.cfg (core.read_cfg). The setup's Diamond Dynasty option writes MLB_DIAMOND_DYNASTY=1 there, and the
+# in-game menu's Diamond Dynasty tab (F1) the rest. A key set there wins over dd-settings.json, which keeps only what
+# the menu doesn't show (short_quest_games, trace).
 CFG_KEYS = {'DIAMOND_DYNASTY': 'enabled', 'DD_MAX_STUBS': 'max_stubs', 'DD_UNLOCK_ALL_CARDS': 'unlock_all_cards',
             'DD_UNLOCK_ALL_STADIUMS': 'unlock_all_stadiums', 'DD_UNLOCK_ALL_COSMETICS': 'unlock_all_cosmetics',
             'DD_SHORT_QUEST_GAMES': 'short_quest_games', 'DD_TRACE': 'trace'}
@@ -260,23 +304,8 @@ CFG_DEFAULTS = {'enabled': False, 'max_stubs': False, 'unlock_all_cards': False,
 
 
 def cfg_settings(data):
-    """The Diamond Dynasty keys of <install>\\mlb.cfg (data is <install>\\profile\\offline-packages) -> settings."""
-    path = data.parent.parent / 'mlb.cfg'
-    try:
-        lines = path.read_text(encoding='utf-8-sig', errors='replace').splitlines()
-    except OSError:
-        return {}
-    out = {}
-    for line in lines:
-        line = re.split('[#;]', line, maxsplit=1)[0]
-        if '=' not in line:
-            continue
-        key, value = (part.strip() for part in line.split('=', 1))
-        key = key.upper()
-        key = key[4:] if key.startswith('MLB_') else key[5:] if key.startswith('TOTK_') else key
-        if key in CFG_KEYS:
-            out[CFG_KEYS[key]] = value not in ('', '0')
-    return out
+    """The Diamond Dynasty keys of the settings file -> settings."""
+    return {CFG_KEYS[key]: value not in ('', '0') for key, value in read_cfg(data).items() if key in CFG_KEYS}
 
 
 MAX_STUBS = 9_999_999
@@ -317,10 +346,19 @@ def roster_route(kind):
     return f'/content/{kind}.zip'
 
 
-# The game's cache file for a content type (CContentDownloader, main+0xa881c0 in 1.0.20): "<name>_<TYPE>.zip" in
-# its cache storage, <name> being the online account's user name (URL-encoded; "User" when there is none). This
-# server logs the game in as login.ACCOUNT's "OfflinePlayer"; the other two are fallbacks. Windows ignores case.
-SEED_PREFIXES = ('OfflinePlayer', 'Player', 'User')
+def cache_name(name):
+    """A user name as the game writes it into a file name (main+0x153bfe0): letters, digits and -._~ stay, other ASCII
+    becomes %XX, and what isn't ASCII is left out but for the byte 0xF1, an n."""
+    kept = (110 if byte == 0xF1 else byte for byte in name.encode('utf-8') if byte < 128 or byte == 0xF1)
+    return ''.join(chr(byte) if chr(byte).isalnum() or chr(byte) in '-._~' else f'%{byte:02X}' for byte in kept)
+
+
+def seed_prefixes():
+    """The game's cache file for a content type (CContentDownloader, main+0xa881c0 in 1.0.20) is "<name>_<TYPE>.zip" in
+    its cache storage, <name> being the online account's user name ("User" when there is none). The other two are
+    fallbacks."""
+    return dict.fromkeys((cache_name(login.ACCOUNT.username), 'Player', 'User'))
+
 
 
 def seed_rosters(cache):
@@ -331,7 +369,7 @@ def seed_rosters(cache):
         log(f'diamond dynasty: no {cache} (the game makes it on its first start); rosters not seeded')
         return
     for kind, data in ROSTERS.items():
-        for prefix in SEED_PREFIXES:
+        for prefix in seed_prefixes():
             target = cache / f'{prefix}_{kind}.zip'
             try:
                 if target.exists() and target.read_bytes() == data:
@@ -382,12 +420,14 @@ def download(path):
 #                                              Packages screen's care_packages_only) or opens one of RTTS's pack ids
 #   inventory.view                             both inventories in one list (equipment and card ids do not overlap)
 #   inventory.check_for_rewards                RTTS's (it grants RTTS's queued packs); Diamond Dynasty's is empty too
-#   mlb_game.view_post_game(2)                 RTTS's grants always run; the answer is Diamond Dynasty's after one of
-#                                              its games uploaded a report, RTTS's otherwise
+#   mlb_game.view_post_game(2)                 RTTS's grants always run; the first is the XP path's page after a game of
+#                                              any mode, the other RTTS's rewards screen, which takes nothing from it
 #   universal_profile.update_currency          Diamond Dynasty's wallet (RTTS's is a fixed 0)
+#   mlb_login.check_daily                      Diamond Dynasty's daily login once a team is made, else RTTS's "none"
 #   dynamic_tiles.*                            RTTS's menu tiles and Diamond Dynasty's shop tiles in one answer
 MERGED = {'inventory.view_packs', 'inventory.open_pack', 'inventory.view', 'inventory.check_for_rewards',
           'mlb_game.view_post_game', 'mlb_game.view_post_game2', 'universal_profile.update_currency',
+          'mlb_login.check_daily',
           'dynamic_tiles.view', 'dynamic_tiles.view_mobile', 'dynamic_tiles.mark_viewed'}
 
 
@@ -404,12 +444,20 @@ def rtts_pack_request(name, params):
     return False
 
 
+def gameplay_xp(points):
+    """XP that the game counted, whichever mode was played: every one moves the XP Reward Path on (profile_state.py)."""
+    if DD is not None and DD.state is not None:
+        import dd_progression
+        with LOCK:
+            dd_progression.gameplay_xp(DD, points)
+
+
 def dd_reply(name, params, report=None):
     """show26-pc's olserver.service_reply for Diamond Dynasty: the whole document, or None when it has no answer."""
     if DD is None:
         return None
-    if name.startswith('storylines.'):
-        return error('Storylines is not available on the local server.')
+    if name in ('marketplace.submit_order', 'marketplace.submit_orders'):
+        return error('The Community Market is not available offline.')
     if name == 'playnow_settings.view':
         return envelope('<response><playnow_settings/></response>')
     from dd_economy import DDRequestError
@@ -425,9 +473,9 @@ def dd_reply(name, params, report=None):
 
 
 def owned_audio(doc):
-    """inventory.view (the owned items: id, quantity) plus the audio unlockables, with "unlock_all_cosmetics" on: the
-    Audio Unlockables screen lists them from the game's item catalog and locks any id missing here."""
-    if doc is None or ROMFS is None or not SETTINGS.get('unlock_all_cosmetics', True):
+    """inventory.view (the owned items: id, quantity) plus the audio unlockables: the Audio Unlockables screen lists them
+    from the game's item catalog and locks any id missing here."""
+    if doc is None or ROMFS is None:
         return doc
     import dd_cosmetics
     root = ET.fromstring(doc)
@@ -438,9 +486,11 @@ def owned_audio(doc):
     if items is None:
         items = ET.SubElement(response, 'items')
     have = {i.get('id') for i in items}
+    every = SETTINGS.get('unlock_all_cosmetics', True)
+    mine = {} if every or DD is None or DD.state is None else dd_cosmetics.owned(DD)
     for item, fields in sorted(dd_cosmetics.catalogue(ROMFS).items()):
         audio = fields['type_id'] == 7 and fields.get('category_id') == dd_cosmetics.SOUND_CATEGORY
-        if audio and str(item) not in have:
+        if audio and (every or item in mine) and str(item) not in have:
             ET.SubElement(items, 'item', id=str(item), quantity='1', is_new='0', gid=str(item))
     return ET.tostring(root, encoding='unicode')
 
@@ -491,24 +541,20 @@ def route(conn, name, params, blobs, rtts_fn):
     if any(k in params for k in LOGGED):
         log(f'{conn.tag()} [dd] {name} {{{", ".join(f"{k}: {params[k]}" for k in LOGGED if k in params)}}}')
 
-    if name in GAME_STARTS:
-        DD_GAME['pending'] = True
     report = None
     upload = blobs.get('game_data') if name in ('mlb_game.create', 'raids.update_progress') else None
     if upload:
         report, digest = save_report(name, upload)
-        if report is not None and name == 'mlb_game.create' and report['game_type'] == 'ARENA':
+        if name == 'raids.update_progress':
+            report = report or False        # show26-pc: an unreadable report is False, no report at all is None
+        elif report and report['game_type'] == 'ARENA':         # else a game of another mode
             with LOCK:
                 try:
-                    receipt = DD.record_cpu_report(report, digest, *ACCOUNT, int(time.time()))
-                    DD_GAME['pending'] = True
-                    log(f'diamond dynasty: game {report["game_uuid"]} recorded: {receipt}')
+                    outcome = DD.record_cpu_report(report, digest, login.ACCOUNT.account_id, login.ACCOUNT.username,
+                                                   int(time.time()))
+                    log(f'diamond dynasty: game {report["game_uuid"]} recorded: {outcome}')
                 except ValueError as e:
                     log(f'diamond dynasty: game {report["game_uuid"]} not recorded: {e}')
-        elif name == 'raids.update_progress':
-            DD_GAME['pending'] = True
-            if report is None:
-                report = False      # show26-pc: an unreadable report is False, no report at all is None
 
     if name == 'mlb_login.post_update' and TEXTURES['xml'] and rtts_fn is not None:
         out = rtts_fn(conn, params)     # Fastball's reply, kept whole (its <response> attributes skip the EULA)
@@ -522,9 +568,18 @@ def route(conn, name, params, blobs, rtts_fn):
             return roster_reply(kind, conn.server)
         return None                 # RTTS's answer (empty: the game keeps its own copy)
 
+    if name == 'arena_team.check_arena_state':
+        logos_ready()
+    if name == 'arena_team.upload_creation' and 'data' in blobs:
+        return save_logos(params, blobs['data'])
+
     if name not in MERGED:
         if rtts_fn is not None:
             return None
+        if name == 'arena_game.summary':
+            import profile_state
+            using = profile_state.looks(conn)
+            DD.looks = dict(owner_icon=using['icon'], owner_nameplate=using['banner'])
         cosmetic = name in ('arena_team.equip', 'arena_team.unequip') or (
             name == 'inventory.view_collection' and params.get('filter_type') in ('Equipment', 'Unlockable'))
         doc = (cosmetic and extra_reply(name, params)) or dd_reply(name, params, report) or extra_reply(name, params)
@@ -539,11 +594,8 @@ def route(conn, name, params, blobs, rtts_fn):
         return None
     if name in ('mlb_game.view_post_game', 'mlb_game.view_post_game2'):
         rtts_fn(conn, params)       # RTTS's queued pack grants
-        if DD_GAME['pending']:
-            DD_GAME['pending'] = False
-            return dd_reply(name, params)
-        return envelope()
-    if name == 'universal_profile.update_currency':
+        return dd_reply(name, params) if name == 'mlb_game.view_post_game' and DD.state else envelope()
+    if name in ('universal_profile.update_currency', 'mlb_login.check_daily'):
         return dd_reply(name, params)
     if name.startswith('dynamic_tiles.'):
         if not SETTINGS.get('home_tiles', True):
@@ -598,14 +650,35 @@ def diamond_cards(dd):
     return cards
 
 
-def recent_cards(limit=10):
-    """Recently Earned: the menus show the player's cards of 80 OVR or more (no earn times are kept: best first)."""
-    import dd
+def recent_cards():
+    """Recently Earned: the last cards of 80 OVR or more, newest first, then the player's best others."""
+    import dd_hub
     owned = DD.owned(DD.state)
-    cards = sorted((DD.cards[i] for i in owned if i in DD.cards and DD.cards[i].rank >= 80),
-                   key=lambda c: (-c.rank, c.last, c.first))[:limit]
+    earned = [int(item) for item in DD.state.get('recently_earned', ()) if int(item) in owned]
+    others = sorted((DD.cards[item] for item in owned if item not in earned and DD.cards[item].rank >= dd_hub.RECENT_RANK),
+                    key=lambda c: (-c.rank, c.last, c.first))
+    cards = ([DD.cards[item] for item in earned] + others)[:dd_hub.RECENT]
     base = DD.base_owned(DD.state)
-    return [dict(c.fields(), **DD.card_ownership(c.item, base)) for c in cards]
+    return [dict(DD.grown(c).fields(), **DD.card_ownership(c.item, base)) for c in cards]
+
+
+def build_tab(response):
+    """The Build tab's Customize row (both replies fill it, main+0x8fb708 and main+0xb0b1ec): how much team equipment
+    is owned, and the announcer's name and location for the club."""
+    team = DD.state['team']
+    lists = ET.fromstring(audio_lists())
+    audio = ET.SubElement(response, 'audio_view')
+    for tag, row, key in (('locations', 'location', 'audio_comm_location'), ('teams', 'team', 'audio_comm_name')):
+        picked = str(team.get(key, 0))
+        ET.SubElement(audio, tag, name=next((entry.get('name', '') for entry in lists.iter(row)
+                                             if entry.get('index') == picked), 'None'))
+    inventory = response.find('inventory')
+    if inventory is None:
+        inventory = ET.SubElement(response, 'inventory')
+    import dd_cosmetics
+    equipment = {row['id'] for row in dd_cosmetics.listing(ROMFS, 'Equipment')}
+    owned = equipment if SETTINGS.get('unlock_all_cosmetics', True) else equipment & dd_cosmetics.owned(DD).keys()
+    ET.SubElement(inventory, 'items', items_collected=str(len(owned)), items_total=str(len(equipment)))
 
 
 _params_squad_type = [0]
@@ -623,6 +696,10 @@ def switch_fixups(name, doc):
     if response is None or root.findtext('status/id') != '0':
         return doc
     changed = False
+    if name in ('arena.enter', 'arena_team.current'):
+        with LOCK:
+            build_tab(response)
+        changed = True
     if name == 'arena.enter' and response.find('recently_earned') is None:
         # dd_Home: [ONLINE.RECENT.items.item]; main+0x8fb708 stores <recently_earned> as RECENT
         items = ET.SubElement(ET.SubElement(response, 'recently_earned'), 'items')
@@ -642,7 +719,8 @@ def switch_fixups(name, doc):
         team = response.find('arena_team')
         if team is not None and team.get('id') == '10001':
             with LOCK:
-                team.attrib.update(attrs(squad_stats(None)))
+                # The user name is the line under the club's name on the page while a game loads.
+                team.attrib.update(attrs(dict(squad_stats(None), username=login.ACCOUNT.username)))
             changed = True
     if not changed:
         return doc
@@ -686,7 +764,6 @@ def squad_index(params):
 
 
 def builds_reply(name, params):
-    import dd
     state = DD.state
     builds = builds_state(state)
     if name == 'arena_squad.change':
@@ -736,23 +813,15 @@ def builds_reply(name, params):
             squad = DD.active_squad()
         else:  # with every card unlocked, a build's lineup is its loaned copy (as change() restores it)
             squad = (entry.get('loaned') if DD.unlock_all_cards else None) or entry['squad']
-        ET.SubElement(squads, 'squad', index=str(index), name=entry['name'], ovr=str(build_ovr(dict(squad=squad))))
+        ET.SubElement(squads, 'squad', index=str(index), name=entry['name'], ovr=str(build_ovr(dict(squad=squad))),
+                      is_active=str(int(index == builds['active'])))
     # The squad menu's gear button lists RARITY_COUNTS.SQUAD_OPTIONS.EXISTING.OPT rows by TYPE (FRONTEND.NSW
     # dd_MySquad); seen in game (test 26): 0 Generate Best Squad (arena_squad.generate_lineup), 1 Duplicate Squad,
     # 2 Rename, 3 Delete.
     options = ET.SubElement(ET.SubElement(response, 'squad_options'), 'existing')
     for number in range(4):
         ET.SubElement(options, 'opt', type=str(number))
-    counts = ET.SubElement(response, 'counts')
-    table = [[0] * 6 for _ in range(10)]
-    for item in DD.playable(state):
-        card = DD.cards.get(item)
-        if card is not None:
-            table[min(card.position, 9)][min(dd.rarity(card.rank), 5)] += 1
-    for position, row in enumerate(table):
-        node = ET.SubElement(counts, 'position', id=str(position))
-        for rarity_id, amount in enumerate(row):
-            ET.SubElement(node, 'rarity', id=str(rarity_id), amount=str(amount))
+    DD.count_rarities(response, DD.playable(state))
     return envelope(ET.tostring(response, encoding='unicode'))
 
 
@@ -793,6 +862,16 @@ def audio_lists():
 _AUDIO = {}
 
 
+def add_years(parent):
+    """The Diamond Dynasty games for My Profile."""
+    if DD is None or not DD.has_team:
+        return
+    import dd
+    import dd_hub
+    with LOCK:
+        dd_hub.years(DD, dd.node, parent, dd.TEAM_ID)
+
+
 def extra_reply(name, params):
     if DD is None or not DD.has_team:
         return None
@@ -802,9 +881,12 @@ def extra_reply(name, params):
                     'arena_squad.delete') and not params.get('mini_squad_id') and not int(
                     params.get('squad_type') or 0):
             return builds_reply(name, params)
-        if name == 'arena_buy_stadiums.unlocked_stadiums' and SETTINGS.get('unlock_all_stadiums', True):
-            return envelope('<response><stadiums>%s</stadiums></response>'
-                            % ''.join(f'<stadium id="{i}"/>' for i in range(STADIUM_IDS)))
+        if name == 'arena_buy_stadiums.unlocked_stadiums':
+            import dd_cosmetics
+            parks = range(STADIUM_IDS) if SETTINGS.get('unlock_all_stadiums', True) else dd_cosmetics.parks(DD)
+            if parks:
+                return envelope('<response><stadiums>%s</stadiums></response>'
+                                % ''.join(f'<stadium id="{i}"/>' for i in parks))
         if name == 'arena_audio.view':
             return envelope(audio_lists())
         if name == 'arena_cards.recently_earned':
@@ -816,15 +898,10 @@ def extra_reply(name, params):
             return envelope('<response>%s</response>' % ET.tostring(
                 ET.Element('arena_team', {k: str(v) for k, v in DD.team_attrs().items()}), encoding='unicode'))
         if name == 'inventory.view_collection' and params.get('filter_type') in ('Equipment', 'Unlockable') \
-                and SETTINGS.get('unlock_all_cosmetics', True) and ROMFS is not None:
+                and ROMFS is not None:
             import dd_cosmetics
-            rows = dd_cosmetics.listing(ROMFS, params['filter_type'], params.get('filter_special'))
-            items = ET.Element('items', count=str(len(rows)), total=str(len(rows)), page='1', pages='1',
-                               items_collected=str(len(rows)), items_total=str(len(rows)))
-            if not int(params.get('counts_only') or 0):
-                for fields in rows:
-                    ET.SubElement(items, 'item', attrs(fields))
-            return envelope('<response>%s</response>' % ET.tostring(items, encoding='unicode'))
+            return envelope(ET.tostring(dd_cosmetics.collection(DD, ROMFS, params, SETTINGS.get(
+                'unlock_all_cosmetics', True)), encoding='unicode'))
         if name in ('arena_team.equip', 'arena_team.unequip') and ROMFS is not None:
             import dd_cosmetics
             log(f'diamond dynasty: {name} {json.dumps(params, default=str)}')
@@ -855,6 +932,8 @@ def extra_reply(name, params):
             stats = squad_stats(dd)
             roster = ET.SubElement(response, 'roster', attrs(stats))
             ET.SubElement(roster, 'stats', attrs(stats))
+            # The Build tab's Overall, Contact, Power, Defense, Speed and Pitching: [ARENA_PANELS.SQUAD_STATS.OVR] etc.
+            ET.SubElement(response, 'squad_stats', attrs(stats))
             for index, (card, pos) in enumerate(diamond_cards(dd)):
                 ET.SubElement(roster, 'position', attrs(dict(
                     card.fields(), new_position=pos, group='starters' if pos == 0 else 'lineup', order=index + 1,
