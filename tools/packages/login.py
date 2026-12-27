@@ -6,12 +6,21 @@ Flow (server_msgs.py, checked against the game's code):
   service:   the client then opens a third TLS connection to that endpoint (handled in handlers.py)
 """
 import server_msgs as sm
-from core import handles, log
+from core import handles, log, read_cfg
 
-ACCOUNT = sm.AccountSession(account_id=0x0123456789ABCDEF, username='OfflinePlayer',
+# The account's id is also the id of its Diamond Dynasty club (dd.TEAM_ID). The title compares the two (main+0xabd0b0 on
+# 1.0.20): with different ids the menus of a Mini Season draw the CPU club's logo for the player's own club.
+ACCOUNT = sm.AccountSession(account_id=10001, username='OfflinePlayer',
                             expires='2037-12-31T00:00:00', guid=b'\x22' * 16)
 TOKEN = sm.Token(expires='2037-12-31T00:00:00', guid=b'\x11' * 16)
 PLUGIN_ID = b'\x33' * 16
+
+
+def set_name(data):
+    """The account's name: MLB_NICKNAME of mlb.cfg, which the runtime gives the game as the console account's nickname
+    (runtime/mlb/account.c, up to 32 bytes)."""
+    name = ''.join(c for c in read_cfg(data).get('NICKNAME', '') if c.isprintable())
+    ACCOUNT.username = name.encode('utf-8')[:32].decode('utf-8', 'ignore').strip() or 'OfflinePlayer'
 
 
 @handles(*sm.AUTH_IDS)

@@ -7,91 +7,21 @@ so those rows only spread the season's real rewards over plain stat goals: repla
 
 from dataclasses import dataclass
 
-import dd_economy as economy
-from dd_programs import (DELUXE_OPTIONS, FINEST_PACKS, PREMIER_RANDOM, RANDOM_DELUXE, ULTRA_OPTIONS,
-                         VAULT as VAULT_PACK, WBC_SERIES, WBC_UNIFORMS, Reward,
-                         card, item, pack, players, product, stubs, wbc_card, xp)
-from dd_programs_015 import APRIL_SPOTLIGHT
+from dd_packs import (
+    ALL_STAR_CHOICE, ALL_STAR_NIGHT, BULLPEN_BASH, BUNDLE_5, BUNDLE_10, BUNDLE_20, BY_NAME, CHASE_28, CHASE_29,
+    DELUXE_OPTIONS, FINEST_PACKS, HEADLINERS, JUMBO, LIVE_85, LIVE_89, PIPELINE_THREE, PREMIER_RANDOM as PREMIER,
+    RANDOM_DELUXE as DELUXE, ULTRA, ULTRA_OPTIONS, VAULT, WBC_UNIFORMS,
+)
+from dd_programs import card_named, who
+from dd_rewards import BALLIN, SHOW, WBC_SERIES, Reward, card, item, stubs, xp
 
 
 CLASSIC_GOAL = 26401
 SKILLS = ('Rookie', 'Veteran', 'All-Star', 'Hall of Fame', 'Legend', 'G.O.A.T.')
-SHOW = pack(economy.SHOW_PACK)
-BALLIN = pack(economy.BALLIN)
-HEADLINERS = pack(economy.HEADLINERS)
-VAULT = pack(VAULT_PACK)
-PREMIER = pack(PREMIER_RANDOM)
-DELUXE = pack(RANDOM_DELUXE)
 (DELUXE_MOONSHOT, _, DELUXE_DEADLINE, DELUXE_ALL_STAR, DELUXE_SUMMER, DELUXE_VINTAGE, DELUXE_MURAL,
  DELUXE_CITYSCAPES, _, _, DELUXE_NEW_THREADS, DELUXE_WBC) = DELUXE_OPTIONS
-ULTRA = pack(product('Ultra Pack', 'Contains a random Ultra Pack.', 'PACK_RANDOM_ULTRA', draws=ULTRA_OPTIONS))
-ULTRA_DEADLINE = ULTRA_OPTIONS[2]
-FINEST_CHOICE = pack(FINEST_PACKS[0])
-
-
-def bundle(count, texture):
-    return pack(product(f'{count} The Show Packs Bundle', f'Contains {count} The Show Packs.', texture,
-                        contents=(SHOW,) * count))
-
-
-BUNDLE_5 = bundle(5, 'BOX_MINISEASONS_BUNDLE_5')
-BUNDLE_10 = bundle(10, 'BOX_MINISEASONS_BUNDLE_10')
-BUNDLE_20 = bundle(20, 'BOX_MINISEASONS_BUNDLE')
-# The live pack costs as much as ten The Show Packs. Its item count is not published.
-JUMBO = pack(product('JUMBO The Show Pack', 'Contains 10 The Show Packs.', 'PACK_THESHOW_JUMBO', contents=(SHOW,) * 10))
-LIVE_85, LIVE_89 = (pack(product(f'Live Series Diamond {low}+ Pack', f'Contains 1 Live Series {low}+ OVR player.',
-                                 f'PACK_LIVE_DIAMOND_{low}', series='Live', band=(low, 99))) for low in (85, 89))
-
-
-def chase_pack(number, name, series):
-    return pack(product(f'Chase Pack {number}',
-                        f'Contains 1 Diamond player with a chance to find {series} Series {name}.',
-                        f'PACK_CHASE{number}', series='Live', band=(85, 99), chase=card(name, series, 99)))
-
-
-CHASE_28, CHASE_29 = chase_pack(28, 'Larry Walker', 'Finest'), chase_pack(29, 'Mike Trout', 'Awards')
-
-
-def tiered(name, description, texture, *tiers):
-    """A choice pack whose offer is one tier. Each tier is (one in, rewards), rarest first."""
-    return pack(product(name, description, texture, rounds=((1, tiers[-1][1]),), tiers=tiers))
-
-
-BULLPEN_BASH = tiered(
-    'Bullpen Bash Choice Pack 1',
-    'Choose 1 Diamond player item from one of two tiers: Rare (90 OVR) and Base (88 OVR).', 'CPACK_BULLPEN_BASH_01',
-    (10, (card('Andrew Miller', 'Veteran', 90), card('Blake Treinen', '2nd Half Heroes', 90))),
-    (1, (card('Griffin Jax', 'Contributor', 88), card('Jim Johnson', 'All-Star', 88),
-         card('Garrett Cleavinger', 'Breakout', 88))))
-ALL_STAR_CHOICE = tiered(
-    '2026 All-Star Choice Pack',
-    'Choose 1 Red Diamond player item from one of three tiers: Rare (97 OVR), Mid (96 OVR) and Base (95 OVR).',
-    'CPACK_ASG2026',
-    (10, players('2026 All-Star', (('Chris Sale', 97), ('James Wood', 97), ('Kevin McGonigle', 97),
-                                   ('Adley Rutschman', 97)))),
-    (3, players('2026 All-Star', (('Chase Burns', 96), ('Max Muncy', 96), ('Corbin Carroll', 96),
-                                  ('Vladimir Guerrero Jr.', 96), ('Louis Varland', 96)))),
-    (1, players('2026 All-Star', (('Brandon Marsh', 95), ('Luis Arraez', 95), ('Pete Crow-Armstrong', 95),
-                                  ('Drew Rasmussen', 95), ('Riley Greene', 95), ('Max Meyer', 95)))))
-ALL_STAR_NIGHT = tiered(
-    '2026 All-Star Night Choice Pack',
-    'Choose 1 Red Diamond 2026 All-Star player item from one of three rarity tiers.', 'CPACK_ASG2026_REACTIVE',
-    (10, players('2026 All-Star', (('Yoshinobu Yamamoto', 98), ('Dylan Cease', 98)))),
-    (3, players('2026 All-Star', (('Tristan Peters', 97), ('Jesús Luzardo', 97)))),
-    (1, players('2026 All-Star', (('Nick Martinez', 96), ('Iván Herrera', 96)))))
-PIPELINE_CHOICE = pack(product(
-    'Pipeline No-Sell Choice Pack', 'Choose 3 Pipeline Series player items. Items cannot be sold.', 'CPACK_PIPELINE_CHOOSE3',
-    rounds=((3, players('Pipeline', (
-        'Seth Hernandez', 'Sebastian Walcott', 'Mike Sirota', 'Ethan Holliday', 'Liam Doyle', 'Josuar Gonzalez',
-        'Ethan Salas', 'Ralphy Velazquez', 'Bryce Rainer', 'Michael Arroyo', 'Jhonny Level', 'Gage Wood',
-        'Nate George', 'Carlos Lagrange', 'Kayson Cunningham'))),)))
-SPOTLIGHT_APRIL = pack(product('April Spotlight Monthly Pack', 'Contains 1 Spotlight Series player item.',
-                               'PACK_SPOTLIGHT_APRIL_ANY', draws=players('Spotlight', APRIL_SPOTLIGHT)))
-# Nine of the live pack's 18 cards are identified.
-SPOTLIGHT_MAY = pack(product('May Spotlight Player Pack', 'Contains 1 Spotlight Series player item.',
-                             'PACK_SPOTLIGHT_MAY_ANY', draws=players('Spotlight', (
-    ('Pete Alonso', 95), ('Cade Smith', 95), ('Byron Buxton', 95), ('Davis Martin', 94), ('Daylen Lile', 94),
-    ('Colton Cowser', 94), ('Kyle Harrison', 94), ('Aaron Ashby', 94), ('Christian Walker', 93)))))
+FINEST_CHOICE, ULTRA_DEADLINE, PIPELINE_CHOICE = FINEST_PACKS[0], ULTRA_OPTIONS[2], PIPELINE_THREE
+SPOTLIGHT_APRIL, SPOTLIGHT_MAY = BY_NAME['April Spotlight Player Pack'], BY_NAME['May Spotlight Player Pack']
 BANNER = item('Mini Seasons Championship Banner', sub_category_id=10006,
               texture_name_sm='PROFILEBANNER_MINISEASON_WINNER_SM')
 
@@ -116,7 +46,7 @@ class Season:
     description: str
     clubs: tuple[int, ...]
     goals: tuple[Goal, ...]
-    qualifiers: int = 4
+    tournament: bool = False        # the World Baseball Classic: countries, pools and single games (dd_wbc)
 
     @property
     def challenge_id(self):
@@ -124,7 +54,7 @@ class Season:
 
     @property
     def theme_id(self):
-        return 0 if self.id == 1 else self.id
+        return 1 if self.tournament else 0 if self.id == 1 else self.id     # 1 opens the title's own WBC pages
 
 
 def tally(name, stat, target, detail, *rewards, repeat='once', selector=None, scale=None):
@@ -189,16 +119,16 @@ def pxp(target, *rewards, **options):
 
 
 def series(name, *names):
-    return f'{name} Series', ('series_any', names or (name,))
+    return f'{name} Series', who(f'series {", ".join(names or (name,))}')
 
 
 def prize(name, series_name, rank):
     """A prize card and the `using` value for missions played with it."""
     reward = card(name, series_name, rank)
-    return reward, (f'{series_name} {name}', ('exact', (reward.value,)))
+    return reward, (f'{series_name} {name}', (('card', (reward.value,)),))
 
 
-RELIEVERS = ('RP/CP', ('positions', ('RP', 'CP')))
+RELIEVERS = 'RP/CP', who('role RP CP')
 CYCLE = dict(repeat='cycle')
 
 
@@ -250,7 +180,7 @@ VINTAGE = series('Vintage')
 MURAL = series('Mural')
 CITYSCAPES = series('Cityscapes')
 NEW_THREADS = series('New Threads')
-WBC = 'WBC Series', ('series', WBC_SERIES)
+WBC = 'WBC Series', who(f'series {WBC_SERIES}')
 
 BUCHHOLZ, WITH_BUCHHOLZ = prize('Clay Buchholz', 'Spooky', 99)
 ROBERTS, WITH_ROBERTS = prize('Brian Roberts', 'Spooky', 99)
@@ -273,16 +203,16 @@ HELSLEY, WITH_HELSLEY = prize('Ryan Helsley', 'New Threads', 87)
 NIMMO, WITH_NIMMO = prize('Brandon Nimmo', 'New Threads', 89)
 
 WBC_GOALS = (
-    tally('Win One Game', 'wins', 1, 'Win one game this season.', pack(WBC_UNIFORMS), repeat='season'),
-    tally('Advance to Tournament Quarterfinals', 'quarterfinal', 1, 'Complete the regular season.',
-          wbc_card('Cal Raleigh', 85), xp(3000), stubs(250)),
-    tally('Advance to Tournament Semifinals', 'semifinal', 1, 'Win your quarterfinal series.',
-          wbc_card('Bobby Witt Jr.', 85), xp(3000), stubs(250)),
-    tally('Advance to Tournament Championship', 'final', 1, 'Win your semifinal series.',
-          wbc_card('Hyun-Jin Ryu', 86), xp(4000), stubs(250)),
+    tally('Win One Game', 'wins', 1, 'Win one game this season.', WBC_UNIFORMS, repeat='season'),
+    tally('Advance to Tournament Quarterfinals', 'quarterfinal', 1, 'Finish in the top two of your pool.',
+          card_named('Cal Raleigh (World Baseball Classic 85)'), xp(3000), stubs(250)),
+    tally('Advance to Tournament Semifinals', 'semifinal', 1, 'Win your quarterfinal.',
+          card_named('Bobby Witt Jr. (World Baseball Classic 85)'), xp(3000), stubs(250)),
+    tally('Advance to Tournament Championship', 'final', 1, 'Win your semifinal.',
+          card_named('Hyun-Jin Ryu (World Baseball Classic 86)'), xp(4000), stubs(250)),
     tally('Championship Glory', 'champion', 1, 'Win the championship this season.', BUNDLE_20, repeat='season'),
     tally('World Baseball Classic Champions!', 'champion', 1, 'Win the tournament championship.',
-          wbc_card('Alex Bregman', 88), xp(5000), stubs(250)),
+          card_named('Alex Bregman (World Baseball Classic 88)'), xp(5000), stubs(250)),
     hits(20, DELUXE_WBC, using=WBC),
     strikeouts(10, *[SHOW] * 5, using=WBC),
     pxp(2500, DELUXE_WBC, using=WBC),
@@ -293,8 +223,9 @@ WBC_GOALS = (
     homers(10, *[SHOW] * 5),
 )
 WORLD_BASEBALL_CLASSIC = Season(
-    34800, 'World Baseball Classic', 'Play a season for tournament seeding, then win three best-of-three series.',
-    (0, 4, 8, 12, 16, 21, 26), tuple(Goal(34825 + i, *entry) for i, entry in enumerate(WBC_GOALS)), qualifiers=8)
+    34800, 'World Baseball Classic', 'Replace one of the 20 teams with your squad: four games in its pool, then '
+    'single-elimination quarterfinals, semifinals and finals.', tuple(range(20)),
+    tuple(Goal(34825 + i, *entry) for i, entry in enumerate(WBC_GOALS)), tournament=True)
 
 
 SEASONS = {entry.id: entry for entry in (
@@ -556,3 +487,4 @@ SEASONS = {entry.id: entry for entry in (
 )}
 
 CHALLENGES = {entry.challenge_id: entry for entry in SEASONS.values()}
+THEMES = {entry.theme_id: entry for entry in SEASONS.values()}

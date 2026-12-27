@@ -298,6 +298,67 @@ class Packages(unittest.TestCase):
         back = self.game.exchange(self.game.service(), None, 0xAFE1519A)
         self.assertEqual(struct.unpack('<IQB', back[:13]), (7, 0, 4))
 
+    def restart(self):
+        self.game.close()
+        self.server.close()
+        self.start()
+        return self.game.log_in()
+
+    def test_the_player_has_the_name_of_the_settings_file(self):
+        self.assertIn('player_name="OfflinePlayer"', self.game.call(self.game.log_in(), 1, 'mlb_login.post_update', {}))
+        (self.game_dir / 'mlb.cfg').write_text('# me\nMLB_NICKNAME = Señor "Bob"  ; the console\'s\n', encoding='utf-8')
+        s = self.restart()
+        self.assertEqual(self.game.account.username, 'Señor "Bob"')
+        self.assertIn('Señor "Bob"', self.game.call(s, 1, 'mlb_login.post_update', {}))
+        (self.game_dir / 'mlb.cfg').write_text('NICKNAME=' + 'é' * 20, encoding='utf-8')     # 40 bytes; the runtime cuts
+        self.restart()                                                                       # at 32
+        self.assertEqual(self.game.account.username, 'é' * 16)
+
+    def profile(self, s, message, body, answer):
+        """What the profile code of the game sends and gets."""
+        return codec.Reader(self.game.exchange(s, codec.encode_message(message, body), answer))
+
+    def test_icon_and_banner_are_kept(self):
+        # what the game's own code sends for Equip on an icon and on a banner
+        icon = bytes.fromhex('c0d54b6900000000000000000a0000000a49434f4e5f4c4c414d41') + bytes(24)
+        banner = codec.Writer().u64(5).string('PROFILEBANNER_LLAMA_SM').string('').raw(bytes(24)).bytes()
+        s = self.game.log_in()
+        got = self.profile(s, 0x1F8218A3, icon, 0xB1C1C510)
+        self.assertEqual((got.string(), got.string()), ('', 'ICON_LLAMA'))
+        got = self.profile(s, 0x1F8218A3, banner, 0xB1C1C510)
+        self.assertEqual((got.string(), got.string(), got.u64(), got.u64(), got.done()),
+                         ('PROFILEBANNER_LLAMA_SM', 'ICON_LLAMA', 0, 0, True))
+        got = self.profile(self.restart(), 0x11EC81FA, self.game.account.bytes(), 0xB1C1C510)     # the next start
+        self.assertEqual((got.string(), got.string()), ('PROFILEBANNER_LLAMA_SM', 'ICON_LLAMA'))
+
+    def test_my_profile_shows_the_time_and_the_games_played(self):
+        s = self.game.log_in()
+        view = self.game.call(s, 1, 'universal_profile.view', {'player_id': -1985229329})
+        self.assertIn('username="OfflinePlayer"', view)
+        self.assertIn('nameplate_equipped="profilebanner_theshow_logo"', view)      # never empty: the game cuts its end
+        for seconds in ((0, 600, 0, 0, 0, 0, 0, 60, 0, 0), (0, 1, 0, 0, 0, 0, 0, -5, 0, 0)):
+            got = self.profile(s, 0x0A9910AE, struct.pack('<QI10i', 5, 10, *seconds), 0x47C9BAFB)
+        self.assertGreater(got.u64(), 0)
+        self.assertEqual(got.vector(codec.Reader.u32), [0, 601, 0, 0, 0, 0, 0, 60, 0, 0])
+        self.game.call(s, 2, 'mlb_game.create', {})
+        view = self.game.call(self.restart(), 1, 'universal_profile.view', {'player_id': -1985229329})
+        self.assertIn('dd_time="601"', view)
+        self.assertIn('rtts_time="60"', view)
+        self.assertIn('<player_stats games_played="1"', view)
+
+    def test_help_screens_and_new_markers_stay_seen(self):
+        s = self.game.log_in()
+        seen = lambda *names: codec.Writer().u64(5).vector(names, lambda w, n: w.string(n).u64(6)).bytes()     # noqa: E731
+        names = lambda got: got.vector(codec.Reader.string)                                                    # noqa: E731
+        self.assertEqual(names(self.profile(s, 0x85A2FDF8, seen('Shop'), 0x51E6E885)), ['Shop'])
+        self.assertEqual(names(self.profile(s, 0x85A2FDF8, seen('Shop', 'Squad'), 0x51E6E885)), ['Shop', 'Squad'])
+        got = names(self.profile(s, 0x35EBC378, seen('Home', 'Trigger20MinuteSurvey'), 0x6A669E05))
+        self.assertEqual((got[0], got.count('Trigger20MinuteSurvey'), len(got)), ('Home', 1, 6))
+        s = self.restart()
+        got = names(self.profile(s, 0x11EC81FA, self.game.account.bytes(), 0x6A669E05))
+        self.assertIn('Home', got)
+        self.assertIn('Trigger120MinuteSurvey', got)
+
     def test_a_request_the_server_does_not_know_still_gets_an_answer(self):
         s = self.game.log_in()
         self.assertIn('<response', self.game.call(s, 1, 'something.new', {}))

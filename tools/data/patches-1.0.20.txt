@@ -65,3 +65,46 @@ site walkup_light  main  108bbc0  52828408  b94d3c09  12167929  b90d3c09  528284
 #   bl f_7000e54c00   ->   nop
 set  walkup_leaders  MLB_WALKUP_LEADERS  1
 site walkup_leaders  main  e53808  940004fe  d503201f
+
+# ---- Diamond Dynasty (played on the packages server, tools/packages/README-DD.md): two sets. They have no settings row
+# and no toggle; MLB_DD_RINGS=0 and MLB_DD_LOGOS=0 in mlb.cfg turn them off. Game 1.0.15 has neither.
+
+# Set dd_rings: the second and third ring of each mode on Diamond Dynasty's Play tab.
+#
+# A mode's tile there has a ring for each of its three latest entries. The menu shows the second one when
+# `[ONLINE.QCOMP[[..data[1]], >, 0]]` holds, and the third with data[2]. data[1] is a whole row of the server's answer,
+# and the value of a row is its address: QCOMP (in f_70009d5824) loads the low 32 bits of it and compares them signed.
+# The answers are kept in the game's malloc heap, which starts at 0x19dc00000 in this port (two mlb.log files), so the
+# top bit of the low half is always set and every row is "less than 0". On a console the heap's address is random.
+#
+# x8 points at the value inside the operand's record, whose first word (-0x10) is the kind of value: 5 and 6 are
+# numbers, 8 is an address. For kind 8 the site clears the top bit, so a row is above 0. Numbers pass unchanged, and so
+# does the 0 for "no such row". Of all QCOMPs in the menu files (FRONTEND.NSW, FRONTEND.LANG_EN) only these two have a
+# row on the left. x10 is dead here, and the flags aren't touched.
+#   ldr w21, [x8]   ->   ldur w10, [x8, #-0x10] ; eor w10, w10, #8 ; clz w10, w10 ; lsr w10, w10, #5 ;
+#                        ldr w21, [x8] ; bic w21, w21, w10, lsl #31
+set  dd_rings  MLB_DD_RINGS  1
+site dd_rings  main  9d5b38  b9400115  b85f010a  521d014a  5ac0114a  53057d4a  b9400115  0a2a7eb5
+
+# Set dd_logos: a club's own logos, all nine as they were drawn, and without leaving Diamond Dynasty.
+#
+# SDS's servers hand out the Logo Editor's logos as a download. This port can't download, so the game falls back to its
+# stock file, romfs/CROSS/DEFAULTLOGO/DD_DEFAULTLOGO.BIN (nine logos of 0x8cf4 bytes, zlib), and the packages server
+# writes the player's logos into that file (tools/packages/dd_logo.py). The game's code gets in the way twice. The
+# server has to know that it no longer does: runtime/mlb/packages.c tells it ("logos 1") when this set is there.
+#
+# Sites 1 and 2. The loader f_70008cfb6c runs once each time Diamond Dynasty is opened; f_70008cfee4 and f_70008cff58
+# hand out what it read then. So a new logo shows only after leaving the mode, and every game played puts the old one
+# back. Without these two branches the file is read again each time the game needs the logos: when the mode is opened,
+# after a game, and after the server's answer to a save. The loader frees the old buffer itself, and its callers
+# (main+0x9017e8, main+0x901824, main+0x919cd8, main+0xb0e258) copy the logos before they go on.
+#   b.ne 0x70008cff24   ->   nop
+#   b.ne 0x70008cff90   ->   nop
+set  dd_logos  MLB_DD_LOGOS  1
+site dd_logos  main  8cff10  540000a1  d503201f
+site dd_logos  main  8cff7c  540000a1  d503201f
+
+# Site 3. After unpacking the file the loader copies the home cap's logo (the third) over the team logo (the first) and
+# the helmets' (the fourth and eighth), which is right for the stock logos only. The site skips the copies.
+#   cbz w20, 0x70008cfd0c   ->   cbz w20, 0x70008cfd84
+site dd_logos  main  8cfcdc  34000194  34000554

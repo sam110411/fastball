@@ -3,7 +3,9 @@
 import re
 from collections import Counter
 
+import dd_growth
 import dd_programs as programs
+import dd_rewards
 from dd_mini_catalog import SKILLS
 from dd_progression import mutable_inventory
 
@@ -23,41 +25,22 @@ def match_skill(report):
     return 'Rookie'
 
 
-def eligible(dd, card, selector):
-    kind, values = selector
-    if kind == 'items':
-        return card.item in values
-    if kind == 'positions':
-        return card.fields()['display_position'] in values
-    if kind == 'hitter_range':
-        return card.position > 0 and values[0] <= card.rank <= values[1]
-    if kind == 'pitcher_max':
-        return card.position == 0 and card.rank <= values
-    return programs.matches(dd, card, selector)
-
-
 def verified_counts(rows, stat):
-    return sum(max(0, programs.appearance_units(row, stat)) for row in rows)
-
-
-def count_saves(row, lead):
-    # The report has no confirmed save field. A win in which this pitcher recorded an out without getting the
-    # decision counts when the final lead is three or less, or when he worked three innings.
-    outs = row.get('pitching_outs', 0)
-    return int(outs > 0 and not row.get('wins', 0) and (0 < lead <= 3 or lead > 0 and outs >= 9))
+    return sum(max(0, programs.units_of(row, stat)) for row in rows)
 
 
 def record_goals(dd, run, season, report, side, reached, skill):
+    """Count a game towards the season's goals. One that was quit counts for how far the club got, not for its plays."""
     from dd import ids
 
     other = 'away' if side == 'home' else 'home'
     totals = report['totals']
     stats = report.get('progress_stats', {})
     allowed = set(ids(run['squad']))
+    dd_growth.mark_pxp(dd, report, side, allowed)
     appearances = {int(item): row for item, row in report.get('card_stats', {}).get(side, {}).items()
                    if int(item) in allowed and int(item) in dd.cards}
     lead = totals[side]['runs'] - totals[other]['runs']
-    appearances = {item: dict(row, saves=count_saves(row, lead)) for item, row in appearances.items()}
     aggregate = dict(stats.get(side, {}), hits=totals[side]['hits'], runs=totals[side]['runs'],
                      strikeouts=stats.get(other, {}).get('batter_strikeouts', 0),
                      wins=int(lead > 0))
@@ -70,10 +53,10 @@ def record_goals(dd, run, season, report, side, reached, skill):
         stat, _, level = goal.stat.partition(':')
         if stat in MILESTONES:
             after = max(current, int(stat in reached))
-        elif level and SKILLS.index(skill) < SKILLS.index(level):
+        elif report['outcome'] != 'FINISHED' or level and SKILLS.index(skill) < SKILLS.index(level):
             after = current
         elif goal.selector:
-            rows = (row for item, row in appearances.items() if eligible(dd, dd.cards[item], goal.selector))
+            rows = (row for item, row in appearances.items() if programs.matches(dd, dd.cards[item], goal.selector))
             after = current + verified_counts(rows, stat)
         else:
             after = current + max(0, aggregate.get(stat, 0))
@@ -106,7 +89,7 @@ def grant_goals(dd, state, run, season):
                 if reward.kind == 'stubs':
                     state['solo_stubs'] = state.get('solo_stubs', 0) + reward.value
                 else:
-                    programs.grant(dd, state, reward)
+                    dd_rewards.grant(dd, state, reward, source=season.name)
                 if reward.kind == 'xp':
                     run['earned_xp'] = run.get('earned_xp', 0) + reward.value
             awarded.append(goal.id)
@@ -124,6 +107,12 @@ def reward_totals(dd, goals):
             elif reward.kind == 'card' or reward.value in dd.cards:
                 totals['cards'] += 1
     return totals
+
+
+def difficulty_tag(goal):
+    """The lowest difficulty that counts, which `stat` adds to the goal's key ('wins:All-Star')."""
+    skill = skill_label(goal.stat.partition(':')[2])
+    return dict(has_difficulty=int(skill is not None), difficulty=skill or '')
 
 
 def emit_missions(dd, parent, node, season, run):
@@ -146,16 +135,17 @@ def emit_missions(dd, parent, node, season, run):
                    stubs_amount=sum(reward.value for reward in goal.rewards if reward.kind == 'stubs'),
                    xp_amount=sum(reward.value for reward in goal.rewards if reward.kind == 'xp'),
                    is_repeatable=int(goal.repeat != 'once'), repeat_scope=goal.repeat,
+                   repeatable=int(goal.repeat != 'once'), **difficulty_tag(goal),
                    completions=earned, item_count=len(rewards))
         if rewards:
             counts = Counter(rewards)
             first, *other = counts
-            primary = programs.reward_face(dd, node, row, first, quantity=counts[first])
+            primary = dd_rewards.reward_face(dd, node, row, first, quantity=counts[first])
             row.set('item_id', primary.get('id'))
             extras = node(row, 'additional_rewards')
             faces = [primary]
             for reward in other:
-                faces.append(programs.reward_face(dd, node, extras, reward, quantity=counts[reward]))
+                faces.append(dd_rewards.reward_face(dd, node, extras, reward, quantity=counts[reward]))
             if other:
                 # The native goal panel draws one item. List mixed rewards in the visible description.
                 labels = [face.get('name') if face.get('quantity') == '1'

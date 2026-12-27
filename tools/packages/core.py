@@ -1,4 +1,6 @@
-"""Shared pieces of the stand-in server: the log and the message-handler registry (one copy for every module)."""
+"""Shared pieces of the stand-in server: the log, the message-handler registry (one copy for every module) and the
+game's settings file."""
+import re
 import threading
 import time
 
@@ -25,3 +27,18 @@ def handles(*ids):
             HANDLERS[i] = fn
         return fn
     return deco
+
+
+def read_cfg(data):
+    """<install>\\mlb.cfg (data is <install>\\profile\\offline-packages) as {key: value}: one KEY=VALUE a line, # or ;
+    starts a comment, MLB_X, TOTK_X and X are the same key (runtime/mlb/cfg.c)."""
+    try:
+        lines = (data.parent.parent / 'mlb.cfg').read_text(encoding='utf-8-sig', errors='replace').splitlines()
+    except OSError:
+        return {}
+    out = {}
+    for line in lines:
+        key, found, value = re.split('[#;]', line, maxsplit=1)[0].partition('=')
+        if found:
+            out[re.sub('^(MLB|TOTK)_', '', key.strip().upper())] = value.strip()
+    return out

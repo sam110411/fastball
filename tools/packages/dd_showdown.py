@@ -1,4 +1,8 @@
-"""Showdown: draft a squad, beat the Mini Bosses for bonus runs, then the Final Boss. Boards in dd_showdown_catalog."""
+"""Showdown: draft a squad and a perk, beat the Mini Bosses for bonus runs and more picks, then the Final Boss.
+
+The boards are in dd_showdown_catalog, the perks in dd_perks. SDS's rounds aren't published. Nine hitters and a perk to
+begin with, a hitter and a perk for each Mini Boss, the better the later, follow what players report.
+"""
 
 import json
 import uuid
@@ -7,13 +11,18 @@ from dataclasses import replace
 from random import SystemRandom
 
 import dd_economy as economy
+import dd_perks as perks
 import dd_programs as programs
-from dd_moments import options
-from dd_showdown_catalog import BY_ID, BY_MOMENT, FINAL, RAIDS
+import dd_progression
+import dd_rewards
+from dd_moments import options, title_json
+from dd_showdown_catalog import BOOST, BY_ID, BY_MOMENT, FINAL, MINI, RAIDS
 
 
 OFFERS = 4
 ROUNDS = 9                              # one hitter for each lineup spot
+SKIPPED = None                          # a step's result, next to True and False
+STATES = {False: 0, True: 1, SKIPPED: 6}        # as the map draws them (main+0x9fb07c); 3 is open, 4 locked
 
 
 def cards_for(dd):
@@ -42,13 +51,27 @@ def ready(run):
     return bool(run and run['paid'] and len(run['picks']) == len(run['offers']))
 
 
+def first_draft(run):
+    """False once a Mini Boss is beaten: the picks he gave start at draft_from."""
+    return not run.get('draft_from')
+
+
 def status(raid, run):
-    """0 none, 1 drafting, 2 playing, 3 won, 4 lost."""
+    """0 none, 1 in the first draft, 2 playing, 3 won, 4 lost."""
     if run is None:
         return 0
     if len(run['results']) == len(raid.battles):
         return 3 if run['results'][-1] else 4
-    return 2 if ready(run) else 1
+    return 2 if ready(run) or not first_draft(run) else 1
+
+
+def squad_ids(squad):
+    return [item for item, _ in squad['lineup']] + [*squad['bench'], *squad['starters'], *squad['relief']]
+
+
+def players(run):
+    """Everyone Manage Squad can use: the squad and those a later pick has replaced."""
+    return {*squad_ids(run['squad']), *run.get('spare', ())}
 
 
 def same_team(value, run):
@@ -65,17 +88,15 @@ def active_battle(state):
     return raid.battles[run['pending']] if run and run['pending'] is not None else None
 
 
-def save(dd, raid, entry, *, stubs=0, prize=None, credit=''):
+def save(dd, raid, entry, *, stubs=0, prize=None, beaten=False):
     state = dict(dd.state, showdown_active=raid.id,
                  showdowns={**dd.state.get('showdowns', {}), str(raid.id): entry},
                  solo_stubs=dd.state.get('solo_stubs', 0) + stubs)
     if prize is not None:
         state['owned_items'] = dict(state.get('owned_items', {}))
-        programs.grant(dd, state, prize)
-    if credit and raid.credit:
-        program, task = raid.credit
-        programs.backfill_program_aggregates(dd, state)
-        programs.credit(dd, state, programs.PROGRAMS[program], credit, {task: 1})
+        dd_rewards.grant(dd, state, prize)
+    if beaten:
+        programs.reach(dd, state, 'showdown', raid.name)
     dd.save(state)
 
 
@@ -95,7 +116,7 @@ def draw(dd, raid):
     random.shuffle(spare)
     squad = dd.state['squad']
     cards = cards_for(dd)
-    taken = {cards[item].player_id for item in (*squad['bench'], *squad['starters'], *squad['relief'])}
+    taken = {cards[item].player_id for item in squad_ids(squad)[ROUNDS:]}
     offers = [[] for _ in range(ROUNDS)]
     positions = [position for _, position in squad['lineup']]
 
@@ -116,33 +137,73 @@ def draw(dd, raid):
 
 
 def create(dd, raid):
-    return dict(id=str(uuid.uuid4()), squad=deepcopy(dd.state['squad']), offers=draw(dd, raid), picks=[],
-                paid=False, pending=None, results=[], carried=0)
+    return dict(id=str(uuid.uuid4()), squad=deepcopy(dd.state['squad']), picks=[], paid=False, pending=None,
+                offers=[*draw(dd, raid), perks.draw(OFFERS, perks.BRONZE)], results=[], carried=0, perks=[],
+                equipped=[])
 
 
-def upgrade(dd, raid, run):
-    """The squad upgrade for a Player Boost or a Mini Boss: the best unused card of the pool for the weakest spot."""
-    cards = cards_for(dd)
-    squad = run['squad']
-    used = {cards[item].player_id for item in (*(item for item, _ in squad['lineup']), *squad['bench'],
-                                               *squad['starters'], *squad['relief'])}
-    slot = min(range(len(squad['lineup'])), key=lambda index: cards[squad['lineup'][index][0]].rank)
-    item, position = squad['lineup'][slot]
-    better = [card for card in pool_cards(dd, raid) if card.player_id not in used and card.rank > cards[item].rank]
-    fitting = [card for card in better if position in (card.position, 9)] or better
-    if fitting:
-        squad['lineup'][slot] = [max(fitting, key=lambda card: (card.rank, -card.item)).item, position]
+def best_spot(cards, squad, card):
+    """What a card adds to the lineup and where: his own position or DH."""
+    return max((card.rank - cards[item].rank, position != 9, slot)
+               for slot, (item, position) in enumerate(squad['lineup']) if position in (card.position, 9))
+
+
+def bonus_picks(dd, raid, run, index):
+    """The rounds a beaten Mini Boss gives: a hitter who improves the lineup and a perk, both better later in the run.
+    A Player Boost gives the hitter alone."""
+    minis = [battle.kind == MINI for battle in raid.battles]
+    tier = max(1, -(-3 * sum(minis[:index + 1]) // max(1, sum(minis))))         # 1 to 3: Silver, Gold, Diamond
+    cards, random = cards_for(dd), SystemRandom()
+    used = {cards[item].player_id for item in players(run)}
+    offer = []
+    for source in (pool_cards(dd, raid), dd.cards.values()):
+        better = sorted((card for card in source if card.position > 0 and card.player_id not in used
+                         and best_spot(cards, run['squad'], card)[0] > 0), key=lambda card: card.rank)
+        better = better[min(len(better) * (tier - 1) // 3, max(0, len(better) - OFFERS)):]
+        random.shuffle(better)
+        for card in better:
+            if len(offer) < OFFERS and card.player_id not in used:
+                offer.append(card.item)
+                used.add(card.player_id)
+    perk = [] if raid.battles[index].kind == BOOST else perks.draw(OFFERS, tier + 1, run.get('perks', ()))
+    return [choices for choices in (offer, perk) if choices]
+
+
+def pick(dd, run, item):
+    """A drafted card takes its place: a perk in a free slot, a later hitter wherever he helps most."""
+    index = len(run['picks'])
+    run['picks'].append(item)
+    lineup = run['squad']['lineup']
+    if item in perks.BY_ID:
+        run.setdefault('perks', []).append(item)
+        if len(run.setdefault('equipped', [])) < perks.SLOTS:
+            run['equipped'].append(item)
+    elif first_draft(run):
+        lineup[index] = [item, lineup[index][1]]
+    else:
+        cards = cards_for(dd)
+        slot = best_spot(cards, run['squad'], cards[item])[2]
+        run.setdefault('spare', []).append(lineup[slot][0])
+        lineup[slot] = [item, lineup[slot][1]]
 
 
 def show_offers(dd, node, response, run):
     offers = run['offers'][len(run['picks'])] if run['paid'] and not ready(run) else ()
+    begun = run.get('draft_from', 0)
+    rounds = len(run['offers']) - begun
+    node(response, 'draft_state', is_first_draft=int(first_draft(run)), max_round=rounds,
+         round=min(len(run['picks']) - begun + 1, rounds), draft_round=len(run['picks']) + 1)
     rows = node(response, 'arena_cards', count=len(offers), total=len(offers))
     rewards = node(response, 'rewards')
     cards = cards_for(dd)
     for item in offers:
-        card = cards[item]
-        face = dict(card.fields(), new_position=card.position, pick0=0, pick1=0, captained=0, marketplace_best_buy=0,
-                    quick_sell_value=0, **card.lineup_text(card.position))
+        if item in perks.BY_ID:
+            face = dict(perks.fields(perks.BY_ID[item]), item_id=item, item_mlb_player_id=item)
+        else:
+            card = cards[item]
+            face = dict(card.fields(), new_position=card.position, marketplace_best_buy=0,
+                        **card.lineup_text(card.position))
+        face.update(pick0=0, pick1=0, quick_sell_value=0)
         node(rows, 'arena_card', **face)
         node(rewards, 'card', **face)
 
@@ -157,13 +218,16 @@ def view_lineup(dd, response, run):
 # ---- what the menus show --------------------------------------------------------------------------------------------
 def progress(node, parent, raid, run, account_id):
     state = status(raid, run)
-    section = node(parent, 'RaidProgress', State=state, TeamId=run['id'] if run else '',
-                   PlayerIds=account_id if run else '', EquippedPerks='')
-    node(section, 'items')
+    run = run or {}
+    section = node(parent, 'RaidProgress', State=state, TeamId=run.get('id', ''), PlayerIds=account_id if run else '',
+                   EquippedPerks=','.join(map(str, run.get('equipped', ()))))
+    items = node(section, 'items')
+    for item in run.get('perks', ()):
+        node(items, 'item', **perks.fields(perks.BY_ID[item]))
     data = node(section, 'Data')
-    results = run['results'] if run else ()
+    results = run.get('results', ())
     for index in range(len(raid.battles)):
-        node(data, 'Node', MomentId=raid.moment(index), State=int(results[index]) if index < len(results)
+        node(data, 'Node', MomentId=raid.moment(index), State=STATES[results[index]] if index < len(results)
              else 3 if index == len(results) and state == 2 else 4)
 
 
@@ -191,8 +255,13 @@ def covers(dd, node, response, account_id, first):
                            item_quantity=int(prize is not None))
             items = node(rewards, 'PlayerItems')
             if prize is not None:
-                programs.reward_face(dd, node, items, prize, preview=True)
-            node(rewards, 'RaidItems')
+                dd_rewards.reward_face(dd, node, items, prize, preview=True)
+            picks = node(rewards, 'RaidItems')
+            if battle.kind != FINAL:
+                # "You have earned additional items to improve your squad" and the way to the draft depend on a row here
+                # (main+0xc3f148). The game has an icon for cards, none for perks (main+0xa79cd0).
+                node(picks, 'item', id=raid.moment(index), type_id=0, rarity_id=perks.DIAMOND, name='Player Boost',
+                     last_name='Player Boost')
         if going:
             progress(node, row, raid, run, account_id)
 
@@ -221,9 +290,9 @@ def definitions(dd, node, response, team_id, requested):
         game['DurationData']['Value'] = battle.outs
         # outs_remaining is only the Final Showdown panel's "0 OUTS" (main+0xa72b3c, main+0x9fae2c). The step read last
         # sets it, so every step names the final boss's.
-        goal = json.dumps(dict(stat_binder=0, outs_remaining=raid.battles[-1].outs, stat_conditions=[
-            dict(mode='batting', field='R', condition='>=', value=runs, id=-1, pre='Score ', post=' runs',
-                 post_singular=' run')]))
+        goal = title_json(dict(stat_binder=0, outs_remaining=raid.battles[-1].outs, stat_conditions=[
+            dict(mode='batting', field='R', condition='>=', value=runs, id=-1, pre='Score', post='runs',
+                 post_singular='run')]))
         text = f'Score {runs} {plural} before making {battle.outs} outs.'
         if battle.bonus:
             text += f' Win to take {battle.bonus} bonus runs to the Final Boss.'
@@ -232,7 +301,7 @@ def definitions(dd, node, response, team_id, requested):
              Timed='false', Repeatable='false', RewardsXp=0, RewardsStubs=battle.stubs, RewardsItem=0, NumGames=1,
              UnlockCriteriaInitialState=2 if index == 0 else 4, UnlockCriteriaType=0, UnlockCriteriaDesc='',
              UnlockCriteriaDetail='{}', WinningCriteriaType=0, WinningCriteriaDetail=goal, LosingCriteriaType=0,
-             LosingCriteriaDetail='{}', PerGameOptions=json.dumps(data), UserJerseyTeamId=0,
+             LosingCriteriaDetail='{}', PerGameOptions=title_json(data), UserJerseyTeamId=0,
              OppJerseyTeamId=battle.club, UserAbbreviation=dd.state['team']['abbreviation'], OppAbbreviation='CPU')
 
 
@@ -245,8 +314,10 @@ def situations(node, response, params, raid, run):
         if identifier in chosen and owner == raid:
             battle = raid.battles[index]
             carried = min(run['carried'], battle.runs - 1) if battle.kind == FINAL else 0
-            node(response, 'Situation', id=identifier, data=json.dumps(dict(
-                version=1, name=battle.title, inning=1, inningIsTop=False, scoreCPU=battle.runs - 1,
+            # The last out falls in the ninth, so perks for late innings have their use, as players describe it.
+            node(response, 'Situation', id=identifier, data=title_json(dict(
+                version=1, name=battle.title, inning=max(1, 10 - (battle.outs + 2) // 3), inningIsTop=False,
+                scoreCPU=battle.runs - 1,
                 scoreUser=carried, userIsHome=True, balls=0, strikes=0, outs=0, runnerOnFirst=False,
                 runnerOnSecond=False, runnerOnThird=False)))
     return True
@@ -258,7 +329,7 @@ def boss_roster(dd, response, club):
     if battle is None or club != battle.club or battle.boss is None and not battle.name:
         return False
     _, cards, squad = dd.clubs[club]
-    boss = dd.cards.get(programs.resolve(dd, battle.boss.value)) if battle.boss else None
+    boss = dd.cards.get(dd_rewards.resolve(dd, battle.boss.value)) if battle.boss else None
     if boss is None:
         # No card or roster row: the club's own starter plays under the boss's name.
         first, last = (battle.name or battle.boss.value.name).split(' ', 1)
@@ -307,11 +378,12 @@ def settle(dd, raid, entry, run, params, account_id, report):
     if prize is not None:
         prizes.append(index)
     if won and not final:
-        upgrade(dd, raid, run)
+        run['draft_from'] = len(run['offers'])
+        run['offers'] += bonus_picks(dd, raid, run, index)
     if won and final:
         entry['beaten'] = True
     save(dd, raid, entry, stubs=battle.stubs if won else 0, prize=prize,
-         credit=f'showdown-{key}' if won and final else '')
+         beaten=won and final)
 
 
 # ---- requests -------------------------------------------------------------------------------------------------------
@@ -370,6 +442,7 @@ def reply(dd, response, route, params, node, team_id, account_id, report=None):
         return True
     if route == 'raids.update_progress':
         settle(dd, raid, entry, run, params, account_id, report)
+        dd_progression.end_game(dd, 'Showdown', None)
         rewards = node(response, 'NodeRewards')
         node(rewards, 'PlayerItems')
         node(rewards, 'RaidItems')
@@ -402,9 +475,7 @@ def reply(dd, response, route, params, node, team_id, account_id, report=None):
         item = int(params.get('item_mlb_player_id', 0))
         accepted = run['paid'] and not ready(run) and item in run['offers'][len(run['picks'])]
         if accepted:
-            slot = len(run['picks'])
-            run['picks'].append(item)
-            run['squad']['lineup'][slot] = [item, run['squad']['lineup'][slot][1]]
+            pick(dd, run, item)
             save(dd, raid, entry)
         node(response, 'raid', pick_accepted=int(accepted or item in run['picks']))
     elif route in ('raids.view_team', 'singles_mission.view_teams'):
@@ -416,19 +487,53 @@ def reply(dd, response, route, params, node, team_id, account_id, report=None):
         view_lineup(dd, response, run)
     elif route == 'raids.start_node':
         index = int(params.get('node_index', -1))
-        if status(raid, run) != 2 or not len(run['results']) <= index < len(raid.battles):
+        if status(raid, run) != 2 or not ready(run) or not len(run['results']) <= index < len(raid.battles):
             raise ValueError('Select the next step of this Showdown.')
         if run['pending'] != index or active_raid(dd.state) != raid:
-            run['results'] += [False] * (index - len(run['results']))       # Mini Bosses that were passed by
+            run['results'] += [SKIPPED] * (index - len(run['results']))
             run['pending'] = index
             save(dd, raid, entry)
         node(response, 'raid', started=1)
+    elif route == 'raids.skip_ahead':
+        if status(raid, run) != 2:
+            raise ValueError('There is no step to skip.')
+        run['results'] += [SKIPPED] * (len(raid.battles) - 1 - len(run['results']))
+        run['pending'] = None
+        save(dd, raid, entry)
+        progress(node, response, raid, run, account_id)
+    elif route == 'raids.swap_equipped_perk':
+        new, old = int(params.get('add_item_id', 0)), int(params.get('remove_item_id', 0))      # 0: an empty slot
+        equipped = run.setdefault('equipped', [])
+        if new not in equipped:                             # the game asks again after a lost connection
+            if new not in run.get('perks', ()) or old not in equipped and len(equipped) == perks.SLOTS:
+                raise ValueError('This perk can not be equipped.')
+            slot = equipped.index(old) if old in equipped else len(equipped)
+            equipped[slot:slot + 1] = [new]
+            save(dd, raid, entry)
+        node(response, 'raid', equipped=1)
+    elif route in ('raids.assign_player', 'raids.swap_player', 'raids.swap_position', 'raids.generate_lineup'):
+        everyone = players(run)
+        squad = (dd.best_squad(everyone) if route == 'raids.generate_lineup'
+                 else dd.edit(route, params, squad_override=run['squad'], available=everyone))
+        if squad is not None:
+            run['squad'], run['spare'] = squad, sorted(everyone - set(squad_ids(squad)))
+            save(dd, raid, entry)
+        view_lineup(dd, response, run)
+    elif route == 'raids.filter_inventory':
+        dd.inventory(response, params, squad_override=run['squad'], available=players(run))
+    elif route == 'raids.get_filter':
+        dd.squad_filters(response)
+    elif route == 'raids.rarity_counts':
+        node(node(response, 'squads', active=0, has_curr_szn_squad=1, num_squads=1), 'squad', index=0, is_active=1,
+             name=dd.state['team']['name'])
+        node(node(node(response, 'squad_options'), 'existing'), 'opt', type=0)          # Generate Best Squad
+        dd.count_rarities(response, players(run))
     elif route == 'raids.abandon':
         entry['run'] = None
         save(dd, raid, entry)
         node(response, 'raid', abandoned=1)
     elif route == 'raids.captain_info':
         node(response, 'captain', active=0, enabled=0)
-    elif route not in ('raids.generate_lineup', 'raids.rarity_counts'):
+    else:
         return False
     return True

@@ -7,8 +7,8 @@ nine draft rounds and most of the draft pools are ours: replace them when the re
 
 from dataclasses import dataclass
 
-from dd_programs import HOME_RUN_DERBY, WBC, WBC_SERIES, card
-from dd_programs_015 import DERBY_RAID
+from dd_programs import NUMBERS
+from dd_rewards import WBC_SERIES, card
 
 
 ROOKIE, VETERAN, ALL_STAR, HALL_OF_FAME = 4, 5, 6, 7        # the game's own numbers; 0 to 3 are easier
@@ -48,7 +48,6 @@ class Raid:
     fee: int = 100
     repeatable: bool = True
     retry: bool = False                 # a lost Mini Boss is played again instead of passed by
-    credit: tuple = ()                  # (program, task) for beating the final boss
 
     def moment(self, index):
         return self.id + 1 + index
@@ -87,12 +86,12 @@ ALL_STARS = (('2026 All-Star',), ())
 RAIDS = (
     milestone(29700, 'Aaron Nola', 99, 18, (WBC_SERIES, 85, 18), (18,), 'SHOWDOWN_NOLA', repeatable=False,
               runs=41),
-    Raid(DERBY_RAID, '2026 Home Run Derby', 'Face Off Against Final Boss Ramone',
+    Raid(26504, '2026 Home Run Derby', 'Face Off Against Final Boss Ramone',
          'Defeat Ramone Russell in the Final Showdown to earn progress in the 2026 Home Run Derby program!',
          'SHOWDOWN_HRD', (
              Battle(MINI, 24, 4, 10, 100, bonus=10, name='Home Run Derby'),
              Battle(FINAL, 28, 20, 25, 200, name='Ramone Russell'),
-         ), pool=ALL_STARS, credit=(HOME_RUN_DERBY, 'derby-final')),
+         ), pool=ALL_STARS),
     Raid(29720, '2026 All-Star Game', 'Face Off Against Final Boss Sánchez',
          'Face off against 2026 All-Star Game pitchers and defeat Phillies All-Star Cristopher Sánchez in the Final '
          'Showdown!', 'SHOWDOWN_ASG', (
@@ -127,7 +126,7 @@ RAIDS = (
              *prizes(('Mason Miller', WBC_SERIES, 82, 28), ('Paul Skenes', WBC_SERIES, 83, 23),
                      ('Fernando Cruz', WBC_SERIES, 84, 2), ('Livan Moinelo', WBC_SERIES, 85, 16),
                      final=('Abner Uribe', WBC_SERIES, 86, 22)),
-         ), pool=((WBC_SERIES,), ()), retry=True, credit=(WBC, 'showdown')),
+         ), pool=((WBC_SERIES,), ()), retry=True),
     Raid(26501, 'Starter', 'Face Off Against Final Boss Hernández',
          'Welcome to Showdown mode! Learn the basics, draft a squad, play challenges, and earn Squad Upgrades. Defeat '
          'Mariners pitcher Felix Hernandez in the Final Showdown!', 'SHOWDOWN_STARTER', (
@@ -136,4 +135,5 @@ RAIDS = (
          ), fee=0),
 )
 BY_ID = {str(raid.id): raid for raid in RAIDS}
+NUMBERS.update({('showdown', raid.name): raid.id for raid in RAIDS})
 BY_MOMENT = {str(raid.moment(index)): (raid, index) for raid in RAIDS for index in range(len(raid.battles))}

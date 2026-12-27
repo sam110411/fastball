@@ -47,7 +47,7 @@ def cosmetic(identifier, name, kind, art='', *, grade=4, **presentation):
 
 
 def bat(identifier, name, art):
-    return cosmetic(identifier, name, 2, art, slot_type_id=0)
+    return cosmetic(identifier, name, 2, art, slot_type_id=0, slot_type_name='Bat')
 
 
 def icon(identifier, name, art):
@@ -59,7 +59,7 @@ def banner(identifier, name, art, *, grade=4):
 
 
 def uniform_fields(art, club, kit):
-    return dict(sub_category_id=10007, sub_texture_name=art, unlock_id=club, unlock_id2=kit,
+    return dict(category_id=10004, sub_category_id=10008, sub_texture_name=art, unlock_id=club, unlock_id2=kit,
                 description='Equip this uniform in Diamond Dynasty.')
 
 
@@ -79,14 +79,14 @@ HOLIDAY_ITEMS = (
     banner(541082, 'Winter Wonderland Banner', 'PROFILEBANNER_WINTER_SM', grade=3),
 )
 TOPPS_CHOICES = (
-    bat(541023, 'Topps', 'BATSKIN_TOPPS'),
-    bat(541024, 'Topps 75th Anniversary', 'BATSKIN_TOPPS75TH'),
-    bat(541025, 'Vintage Wood', 'BATSKIN_VINTAGEWOOD'),
+    bat(541023, '2026 Topps Autumn Ascensions', 'BATSKIN_2026TOPPSAUTUMNASCENSIONS'),
+    bat(541024, '2026 Topps Black Gold', 'BATSKIN_2026TOPPSBLACKGOLD'),
+    bat(541025, '2026 Topps Heavy Lumber', 'BATSKIN_2026TOPPSHEAVYLUMBER'),
 )
 BATSKIN_CHOICES = (
     541006, 541007,
     bat(541026, 'Flames', 'BATSKIN_FLAMES'),
-    bat(541027, 'Clockwork', 'BATSKIN_GEARS'),
+    bat(541027, 'Clockwork', 'BATSKIN_CLOCKWORK'),
     bat(541028, 'Honeycomb', 'BATSKIN_HONEYCOMB'),
     bat(541029, 'Galaxy', 'BATSKIN_GALAXY'),
 )
@@ -109,13 +109,12 @@ CITY_TEAMS = (
 
 
 def city_set(first, club, name, club_id, kit):
-    label = f'{name} 2026 City Connect'
     art = f'UNI_{club}-CC2H'
     return (
-        cosmetic(first, f'{label} Uniform', 7, art, **uniform_fields(art, club_id, kit)),
-        bat(first + 1, f'{label} Bat Skin', f'BATSKIN_CITYCONNECT{club}2026'),
-        icon(first + 2, f'{label} Icon', f'ICON_{club}_CITYCONNECT26_LG'),
-        banner(first + 3, f'{label} Banner', f'PROFILEBANNER_{club}_CITYCONNECT26_SM'),
+        cosmetic(first, f'{name} City Connect', 7, art, **uniform_fields(art, club_id, kit)),
+        bat(first + 1, f'Nike City Connect {name}', f'BATSKIN_CITYCONNECT{club}2026'),
+        icon(first + 2, f'{name} Nike City Connect Icon', f'ICON_{club}_CITYCONNECT26_LG'),
+        banner(first + 3, f'{name} Nike City Connect Banner', f'PROFILEBANNER_{club}_CITYCONNECT26_SM'),
     )
 
 
