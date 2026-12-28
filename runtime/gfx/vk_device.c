@@ -34,6 +34,8 @@ static PlatMutex g_lock = PLAT_MUTEX_INIT;
 // the debug messenger. The newest AB_N events stay in a ring written without a lock (one atomic add each), so a device
 // fault names the object behind its address and whether it was unbound before the fault, which is memory freed while
 // a submission still used it. One event per image, buffer or memory block made or freed, none per draw.
+// fastball: not on Intel's Windows driver (UHD Graphics, 101.7092). It also reports binds from inside
+// vkCmdBindVertexBuffers2, vkCmdBindIndexBuffer and vkCmdCopyBuffer, hundreds per frame in a match (issue #46).
 // TOTK_ADDR_REPORT=0 turns it off.
 #define AB_N (1u << 15)
 typedef struct { uint64_t seq, base, size, handle, issued, done; int32_t type; uint32_t unbind; } AbEvent;
@@ -44,12 +46,13 @@ static int ab_want;   // the instance has the messenger for it (create_instance)
 // fastball: every binding still in place, as well as the ring. A player's GTX 1070 lost the device after 7 hours on
 // the Franchise home screen ("write invalid at 0x4ce4000"), and the ring, which holds about a minute of texture churn,
 // could not name the address: objects bound at boot (the imported guest pools, VMA's blocks) had long left it. The
-// table is keyed by object, base and type, filled and emptied by the same binding events (one lock per object made or
-// freed, none per draw), and read only by the fault report.
+// table is keyed by object, base and type, filled and emptied by the same binding events (one lock each), and read only
+// by the fault report. It stops at AB_LIVE_MAX bindings: nothing makes a driver report the end of each one.
+#define AB_LIVE_MAX (1u << 17)
 typedef struct { uint64_t base, size, handle, issued; int32_t type; uint32_t used; } AbLive;
 static AbLive *ab_live;
 static uint32_t ab_live_cap, ab_live_n;   // ab_live_lock
-static uint64_t ab_live_dropped;          // ab_live_lock: bindings not kept (no memory for the table)
+static uint64_t ab_live_dropped;          // ab_live_lock: bindings not kept (no memory for the table, or it is full)
 static PlatMutex ab_live_lock = PLAT_MUTEX_INIT;
 
 static uint32_t ab_live_slot(uint64_t handle, int32_t type, uint64_t base) {
@@ -73,20 +76,37 @@ static int ab_live_grow(void) {
     return 1;
 }
 
+// The entry of the event's binding, or the free slot where it would go.
+static uint32_t ab_live_find(const AbEvent *e) {
+    uint32_t s = ab_live_slot(e->handle, e->type, e->base);
+    for (; ab_live[s].used; s = (s + 1) & (ab_live_cap - 1))
+        if (ab_live[s].handle == e->handle && ab_live[s].type == e->type && ab_live[s].base == e->base) break;
+    return s;
+}
+
 // ab_live_lock held. Open addressing with linear probing; a removal shifts the entries after it back, so no tombstones.
+// fastball: a binding reported again updates its entry. It used to get another one each time, and Intel's driver
+// repeats a few buffers all the time: every event then walked past all the copies, and every growth of the table put
+// them back one by one. In a match on an i3-1305U that was 73% of the replay thread's work, with freezes of up to 15 s
+// (0.2.0 to 0.2.2, issue #46).
 static void ab_live_note(const AbEvent *e) {
+    if (!ab_live_cap) {
+        if (e->unbind) return;
+        if (!ab_live_grow()) { ab_live_dropped++; return; }
+    }
+    uint32_t s = ab_live_find(e);
     if (!e->unbind) {
-        if ((ab_live_n + 1) * 2 > ab_live_cap && !ab_live_grow()) { ab_live_dropped++; return; }
-        uint32_t s = ab_live_slot(e->handle, e->type, e->base);
-        while (ab_live[s].used) s = (s + 1) & (ab_live_cap - 1);
+        if (!ab_live[s].used) {
+            if ((ab_live_n + 1) * 2 > ab_live_cap) {
+                if (ab_live_n >= AB_LIVE_MAX || !ab_live_grow()) { ab_live_dropped++; return; }
+                s = ab_live_find(e);
+            }
+            ab_live_n++;
+        }
         ab_live[s] = (AbLive){e->base, e->size, e->handle, e->issued, e->type, 1};
-        ab_live_n++;
         return;
     }
-    if (!ab_live_cap) return;
-    uint32_t m = ab_live_cap - 1, s = ab_live_slot(e->handle, e->type, e->base);
-    for (; ab_live[s].used; s = (s + 1) & m)
-        if (ab_live[s].handle == e->handle && ab_live[s].type == e->type && ab_live[s].base == e->base) break;
+    uint32_t m = ab_live_cap - 1;
     if (!ab_live[s].used) return;   // bound while the table had no room
     ab_live[s].used = 0, ab_live_n--;
     for (uint32_t j = (s + 1) & m; ab_live[j].used; j = (j + 1) & m) {
